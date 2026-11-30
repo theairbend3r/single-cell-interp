@@ -287,11 +287,11 @@ def _(gseapy):
 
 
 @app.cell
-def _(gseapy):
-    msigdb = gseapy.Msigdb().get_gmt(category="c2.all", dbver="2023.2.Hs")
-    genes_HKP = msigdb["HSIAO_HOUSEKEEPING_GENES"]
-    genes_HKP
-    return (genes_HKP,)
+def _():
+    # msigdb = gseapy.Msigdb().get_gmt(category="c2.all", dbver="2023.2.Hs")
+    # genes_HKP = msigdb["HSIAO_HOUSEKEEPING_GENES"]
+    # genes_HKP
+    return
 
 
 @app.cell(hide_code=True)
@@ -302,7 +302,7 @@ def _(mo):
 
 
 @app.cell
-def _(adata, genes_HKP, genes_ISG, sc):
+def _(adata, genes_ISG, sc):
     ad = adata.copy()
     ad.layers["counts"] = ad.X.copy()
     sc.pp.filter_genes(ad, min_cells=10)
@@ -310,12 +310,15 @@ def _(adata, genes_HKP, genes_ISG, sc):
     sc.pp.log1p(ad)
     sc.pp.highly_variable_genes(ad, n_top_genes=2000, batch_key="replicate")
 
-    gene_mask = ad.var["highly_variable"] | ad.var_names.isin(
-        genes_ISG + genes_HKP[:10]
-    )
+    gene_mask = ad.var["highly_variable"] | ad.var_names.isin(genes_ISG)
     ad = ad[:, gene_mask].copy()
+
+    gene_names = ad.var_names.to_numpy()
+    cell_types = adata.obs["cell_type"].astype(str).to_numpy()
+    donors = adata.obs["replicate"].astype(str).to_numpy()
+
     print(ad.shape)
-    return (ad,)
+    return ad, cell_types, donors, gene_names
 
 
 @app.cell(hide_code=True)
@@ -623,23 +626,30 @@ def _(ad, device, model, np, test_idx, torch, trainval_idx, x_all):
         idx_test_stim,
         idx_train_ctrl,
         idx_train_stim,
+        xhat_test_ctrl,
+        xhat_test_ctrl_steered,
+        xhat_test_stim,
+        xhat_train_ctrl,
+        xhat_train_ctrl_steered,
+        xhat_train_stim,
     )
 
 
 @app.cell
-def _(
-    h_test_ctrl_steered,
-    h_train_ctrl_steered,
-    idx_test_ctrl,
-    idx_test_stim,
-    idx_train_ctrl,
-    idx_train_stim,
-    pl,
-    sk,
-):
-    def create_analysis_df(adata, h_all, h_steered, idx_list):
+def _(pl, sk):
+    def create_analysis_df(
+        cell_types,
+        donors,
+        h_all,
+        h_train_ctrl_steered,
+        h_test_ctrl_steered,
+        idx_train_ctrl,
+        idx_train_stim,
+        idx_test_ctrl,
+        idx_test_stim,
+    ):
 
-        def create_df(pca_coords, condition, split, cell_types, donors):
+        def _create_df(pca_coords, condition, split, cell_types, donors):
             return pl.DataFrame(
                 {
                     "pc1": pca_coords[:, 0],
@@ -651,50 +661,47 @@ def _(
                 }
             )
 
-        cell_types = adata.obs["cell_type"].astype(str).to_numpy()
-        donors = adata.obs["replicate"].astype(str).to_numpy()
-
         pca = sk.decomposition.PCA(n_components=2).fit(h_all)
         p_all = pca.transform(h_all)
 
         df = pl.concat(
             [
-                create_df(
+                _create_df(
                     p_all[idx_train_ctrl],
                     "ctrl",
                     "train",
                     cell_types[idx_train_ctrl],
                     donors[idx_train_ctrl],
                 ),
-                create_df(
+                _create_df(
                     p_all[idx_train_stim],
                     "stim",
                     "train",
                     cell_types[idx_train_stim],
                     donors[idx_train_stim],
                 ),
-                create_df(
+                _create_df(
                     pca.transform(h_train_ctrl_steered),
                     "ctrl_steered",
                     "train",
                     cell_types[idx_train_ctrl],
                     donors[idx_train_ctrl],
                 ),
-                create_df(
+                _create_df(
                     p_all[idx_test_ctrl],
                     "ctrl",
                     "test",
                     cell_types[idx_test_ctrl],
                     donors[idx_test_ctrl],
                 ),
-                create_df(
+                _create_df(
                     p_all[idx_test_stim],
                     "stim",
                     "test",
                     cell_types[idx_test_stim],
                     donors[idx_test_stim],
                 ),
-                create_df(
+                _create_df(
                     pca.transform(h_test_ctrl_steered),
                     "ctrl_steered",
                     "test",
@@ -706,12 +713,34 @@ def _(
 
         return df
 
-    return
+    return (create_analysis_df,)
 
 
 @app.cell
-def _():
-    return
+def _(
+    cell_types,
+    create_analysis_df,
+    donors,
+    h_all,
+    h_test_ctrl_steered,
+    h_train_ctrl_steered,
+    idx_test_ctrl,
+    idx_test_stim,
+    idx_train_ctrl,
+    idx_train_stim,
+):
+    df_pca = create_analysis_df(
+        cell_types=cell_types,
+        donors=donors,
+        h_all=h_all,
+        h_train_ctrl_steered=h_train_ctrl_steered,
+        h_test_ctrl_steered=h_test_ctrl_steered,
+        idx_train_ctrl=idx_train_ctrl,
+        idx_train_stim=idx_train_stim,
+        idx_test_ctrl=idx_test_ctrl,
+        idx_test_stim=idx_test_stim,
+    )
+    return (df_pca,)
 
 
 @app.cell(hide_code=True)
@@ -722,87 +751,18 @@ def _(mo):
 
 
 @app.cell(expand_output=True)
-def _(
-    ad,
-    h_all,
-    h_test_ctrl_steered,
-    h_train_ctrl_steered,
-    idx_test_ctrl,
-    idx_test_stim,
-    idx_train_ctrl,
-    idx_train_stim,
-    pl,
-    plt,
-    sk,
-    sns,
-):
+def _(df_pca, pl, plt, sns):
     def _():
-        def create_df(pca_coords, condition, split, cell_types, donors):
-            return pl.DataFrame(
-                {
-                    "pc1": pca_coords[:, 0],
-                    "pc2": pca_coords[:, 1],
-                    "condition": condition,
-                    "split": split,
-                    "cell_type": cell_types,
-                    "donor": donors,
-                }
-            )
+        df = df_pca
 
-        cell_types = ad.obs["cell_type"].astype(str).to_numpy()
-        donors = ad.obs["replicate"].astype(str).to_numpy()
-
-        pca = sk.decomposition.PCA(n_components=2).fit(h_all)
-        p_all = pca.transform(h_all)
-
-        df = pl.concat(
-            [
-                create_df(
-                    p_all[idx_train_ctrl],
-                    "ctrl",
-                    "train",
-                    cell_types[idx_train_ctrl],
-                    donors[idx_train_ctrl],
-                ),
-                create_df(
-                    p_all[idx_train_stim],
-                    "stim",
-                    "train",
-                    cell_types[idx_train_stim],
-                    donors[idx_train_stim],
-                ),
-                create_df(
-                    pca.transform(h_train_ctrl_steered),
-                    "ctrl_steered",
-                    "train",
-                    cell_types[idx_train_ctrl],
-                    donors[idx_train_ctrl],
-                ),
-                create_df(
-                    p_all[idx_test_ctrl],
-                    "ctrl",
-                    "test",
-                    cell_types[idx_test_ctrl],
-                    donors[idx_test_ctrl],
-                ),
-                create_df(
-                    p_all[idx_test_stim],
-                    "stim",
-                    "test",
-                    cell_types[idx_test_stim],
-                    donors[idx_test_stim],
-                ),
-                create_df(
-                    pca.transform(h_test_ctrl_steered),
-                    "ctrl_steered",
-                    "test",
-                    cell_types[idx_test_ctrl],
-                    donors[idx_test_ctrl],
-                ),
-            ]
+        fig, axes = plt.subplots(
+            2,
+            3,
+            figsize=(15, 10),
+            sharex=True,
+            sharey=True,
+            layout="constrained",
         )
-
-        fig, axes = plt.subplots(2, 3, figsize=(15, 10), layout="constrained")
 
         col_titles = ["Condition", "Cell Type", "Donor"]
         row_titles = ["Train", "Test"]
@@ -850,6 +810,7 @@ def _(
                     linewidth=0,
                     ax=axes[row, col],
                 )
+        # ==
 
         for ax in axes.flat:
             ax.legend(
@@ -870,6 +831,53 @@ def _(
     _()
 
 
+@app.cell
+def _(df_pca, pl, plt, sns):
+    def _():
+        df = df_pca
+        df = df.filter(pl.col("split") == "test")
+
+        cell_types = sorted(df["cell_type"].unique().to_list())
+        conditions = ["ctrl", "ctrl_steered", "stim"]
+
+        fig, axes = plt.subplots(
+            2,
+            4,
+            figsize=(14, 8),
+            sharex=True,
+            sharey=True,
+            layout="constrained",
+        )
+        for ax, ct in zip(axes.flat, cell_types):
+            # all cells in light grey as context
+            ax.scatter(df["pc1"], df["pc2"], s=1, c="lightgrey")
+
+            # colour only a specific cell type
+            d = df.filter(pl.col("cell_type") == ct)
+            sns.scatterplot(
+                d.to_pandas(),
+                x="pc1",
+                y="pc2",
+                hue="condition",
+                hue_order=conditions,
+                s=4,
+                alpha=0.7,
+                linewidth=0,
+                ax=ax,
+            )
+            ax.set(title=ct)
+            ax.legend(markerscale=5)
+
+        fig.suptitle(
+            "Latent Space Steering on Test Donor by Cell Type",
+            fontsize=18,
+            fontweight="bold",
+        )
+        return fig
+
+    _()
+
+
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
@@ -879,64 +887,140 @@ def _(mo):
 
 @app.cell
 def _(
-    ctypes,
-    idx_ctrl_test,
-    idx_stim_test,
-    isg_idx,
+    cell_types,
+    gene_names,
+    genes_ISG,
+    idx_test_ctrl,
+    idx_test_stim,
+    idx_train_ctrl,
+    idx_train_stim,
+    np,
     pl,
     plt,
     sns,
-    x_base,
-    x_real_stim,
-    x_steer,
+    xhat_test_ctrl,
+    xhat_test_ctrl_steered,
+    xhat_test_stim,
+    xhat_train_ctrl,
+    xhat_train_ctrl_steered,
+    xhat_train_stim,
 ):
     def _():
-        score = lambda M: M[:, isg_idx].mean(1)
+        genes_ISG_idx = np.where(np.isin(gene_names, genes_ISG))[0]
+        calc_ifn_score = lambda x: x[:, genes_ISG_idx].mean(axis=1)
+
+        def _make_df(xhat, condition, split, cell_types, idx):
+            return pl.DataFrame(
+                {
+                    "cell_type": cell_types[idx],
+                    "condition": condition,
+                    "split": split,
+                    "ifn_score": calc_ifn_score(xhat),
+                }
+            )
+
         df = pl.concat(
             [
-                pl.DataFrame(
-                    {
-                        "cell_type": ctypes[idx_ctrl_test],
-                        "state": "ctrl",
-                        "ifn_score": score(x_base),
-                    }
+                _make_df(
+                    xhat_train_ctrl,
+                    "ctrl",
+                    "train",
+                    cell_types,
+                    idx_train_ctrl,
                 ),
-                pl.DataFrame(
-                    {
-                        "cell_type": ctypes[idx_ctrl_test],
-                        "state": "ctrl + v",
-                        "ifn_score": score(x_steer),
-                    }
+                _make_df(
+                    xhat_train_ctrl_steered,
+                    "ctrl_steered",
+                    "train",
+                    cell_types,
+                    idx_train_ctrl,
                 ),
-                pl.DataFrame(
-                    {
-                        "cell_type": ctypes[idx_stim_test],
-                        "state": "real stim",
-                        "ifn_score": score(x_real_stim),
-                    }
+                _make_df(
+                    xhat_train_stim,
+                    "stim",
+                    "train",
+                    cell_types,
+                    idx_train_stim,
+                ),
+                _make_df(
+                    xhat_test_ctrl, "ctrl", "test", cell_types, idx_test_ctrl
+                ),
+                _make_df(
+                    xhat_test_ctrl_steered,
+                    "ctrl_steered",
+                    "test",
+                    cell_types,
+                    idx_test_ctrl,
+                ),
+                _make_df(
+                    xhat_test_stim, "stim", "test", cell_types, idx_test_stim
                 ),
             ]
         )
-        fig, ax = plt.subplots(figsize=(15, 5))
+
+        fig, axes = plt.subplots(
+            2,
+            1,
+            figsize=(15, 8),
+            sharex=True,
+            sharey=True,
+            layout="constrained",
+        )
+
+        order_celltypes = sorted(df["cell_type"].unique().to_list())
         sns.violinplot(
-            df.to_pandas(),
+            data=df.filter(pl.col("split") == "train").to_pandas(),
             x="cell_type",
             y="ifn_score",
-            hue="state",
+            hue="condition",
+            order=order_celltypes,
+            hue_order=["ctrl", "ctrl_steered", "stim"],
             cut=0,
             inner="quartile",
-            ax=ax,
-        )
-        ax.tick_params(axis="x", labelrotation=45)
-        ax.set(xlabel="", title="Interferon score per cell")
+            ax=axes[0],
+        ).set(title="Train Set")
+
+        sns.violinplot(
+            data=df.filter(pl.col("split") == "test").to_pandas(),
+            x="cell_type",
+            y="ifn_score",
+            hue="condition",
+            order=order_celltypes,
+            hue_order=["ctrl", "ctrl_steered", "stim"],
+            cut=0,
+            inner="quartile",
+            ax=axes[1],
+        ).set(title="Test Set")
+
+        fig.suptitle("Interferon Score", fontsize=18, fontweight="bold")
+
         return fig
 
     _()
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### heatmap of `cell x gene`
+    """)
+
+
 @app.cell
-def _():
-    return
+def _(gene_names, genes_ISG, idx_train_ctrl, idx_train_stim, np, x_all):
+    x_np = x_all.numpy()
+
+    genes_ISG_idx = np.where(np.isin(gene_names, genes_ISG))[0]
+
+    diff_between_pre_post_ifn = x_np[idx_train_stim][:, genes_ISG_idx].mean(
+        0
+    ) - x_np[idx_train_ctrl][:, genes_ISG_idx].mean(0)
+
+    top_isg_idx = genes_ISG_idx[
+        np.argsort(diff_between_pre_post_ifn)[::-1][:30]
+    ]
+    top_isg_genes = gene_names[top_isg_idx]
+    top_isg_genes
 
 
 @app.cell
