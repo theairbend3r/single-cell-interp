@@ -1,5 +1,7 @@
 # single-cell-interp
 
-How does a single-cell autoencoder represent the interferon response?
+How does an autoencoder represent the interferon response in single-cell RNA-seq
+of PBMCs?
 
-_Work in progress._
+**Notebook:**
+[nb.py](https://github.com/theairbend3r/single-cell-interp/blob/main/notebooks/nb.ipynb)
