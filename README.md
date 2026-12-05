@@ -3,6 +3,8 @@
 How does an autoencoder represent the interferon response in single-cell RNA-seq
 of PBMCs?
 
+![single-cell-interp](./assets/interferon-response.png)
+
 ## Experiment and Analysis
 
 ### Goal
