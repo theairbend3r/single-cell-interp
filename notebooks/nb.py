@@ -281,9 +281,9 @@ def _(mo):
 @app.cell
 def _(gseapy):
     hallmark = gseapy.get_library("MSigDB_Hallmark_2020", organism="Human")
-    genes_ISG = hallmark["Interferon Alpha Response"]
-    genes_ISG
-    return (genes_ISG,)
+    GENES_ISG = hallmark["Interferon Alpha Response"]
+    GENES_ISG
+    return (GENES_ISG,)
 
 
 @app.cell
@@ -302,7 +302,7 @@ def _(mo):
 
 
 @app.cell
-def _(adata, genes_ISG, sc):
+def _(GENES_ISG, adata, sc):
     ad = adata.copy()
     ad.layers["counts"] = ad.X.copy()
     sc.pp.filter_genes(ad, min_cells=10)
@@ -310,15 +310,15 @@ def _(adata, genes_ISG, sc):
     sc.pp.log1p(ad)
     sc.pp.highly_variable_genes(ad, n_top_genes=2000, batch_key="replicate")
 
-    gene_mask = ad.var["highly_variable"] | ad.var_names.isin(genes_ISG)
+    gene_mask = ad.var["highly_variable"] | ad.var_names.isin(GENES_ISG)
     ad = ad[:, gene_mask].copy()
 
-    gene_names = ad.var_names.to_numpy()
-    cell_types = adata.obs["cell_type"].astype(str).to_numpy()
-    donors = adata.obs["replicate"].astype(str).to_numpy()
+    GENE_NAMES = ad.var_names.to_numpy()
+    CELL_TYPES = adata.obs["cell_type"].astype(str).to_numpy()
+    DONORS = adata.obs["replicate"].astype(str).to_numpy()
 
     print(ad.shape)
-    return ad, cell_types, donors, gene_names
+    return CELL_TYPES, DONORS, GENE_NAMES, ad
 
 
 @app.cell(hide_code=True)
@@ -718,9 +718,9 @@ def _(pl, sk):
 
 @app.cell
 def _(
-    cell_types,
+    CELL_TYPES,
+    DONORS,
     create_analysis_df,
-    donors,
     h_all,
     h_test_ctrl_steered,
     h_train_ctrl_steered,
@@ -730,8 +730,8 @@ def _(
     idx_train_stim,
 ):
     df_pca = create_analysis_df(
-        cell_types=cell_types,
-        donors=donors,
+        cell_types=CELL_TYPES,
+        donors=DONORS,
         h_all=h_all,
         h_train_ctrl_steered=h_train_ctrl_steered,
         h_test_ctrl_steered=h_test_ctrl_steered,
@@ -822,16 +822,14 @@ def _(df_pca, pl, plt, sns):
                 frameon=False,
             )
 
-        fig.suptitle(
-            "Latent Space Steering", fontsize=18, fontweight="bold", x=0.54
-        )
+        fig.suptitle("Latent Space Steering", fontsize=16, x=0.54)
 
         return fig
 
     _()
 
 
-@app.cell
+@app.cell(expand_output=True)
 def _(df_pca, pl, plt, sns):
     def _():
         df = df_pca
@@ -870,8 +868,7 @@ def _(df_pca, pl, plt, sns):
 
         fig.suptitle(
             "Latent Space Steering on Test Donor by Cell Type",
-            fontsize=18,
-            fontweight="bold",
+            fontsize=16,
         )
         return fig
 
@@ -882,14 +879,17 @@ def _(df_pca, pl, plt, sns):
 def _(mo):
     mo.md(r"""
     ### Average expression of the Interferon genes in each cell
+
+
+    > REPLACE WITH AVERAGE SCORE FOR DIFFERENT PATHWAYS INSTEAD
     """)
 
 
 @app.cell
 def _(
-    cell_types,
-    gene_names,
-    genes_ISG,
+    CELL_TYPES,
+    GENES_ISG,
+    GENE_NAMES,
     idx_test_ctrl,
     idx_test_stim,
     idx_train_ctrl,
@@ -906,7 +906,7 @@ def _(
     xhat_train_stim,
 ):
     def _():
-        genes_ISG_idx = np.where(np.isin(gene_names, genes_ISG))[0]
+        genes_ISG_idx = np.where(np.isin(GENE_NAMES, GENES_ISG))[0]
         calc_ifn_score = lambda x: x[:, genes_ISG_idx].mean(axis=1)
 
         def _make_df(xhat, condition, split, cell_types, idx):
@@ -925,35 +925,43 @@ def _(
                     xhat_train_ctrl,
                     "ctrl",
                     "train",
-                    cell_types,
+                    CELL_TYPES,
                     idx_train_ctrl,
                 ),
                 _make_df(
                     xhat_train_ctrl_steered,
                     "ctrl_steered",
                     "train",
-                    cell_types,
+                    CELL_TYPES,
                     idx_train_ctrl,
                 ),
                 _make_df(
                     xhat_train_stim,
                     "stim",
                     "train",
-                    cell_types,
+                    CELL_TYPES,
                     idx_train_stim,
                 ),
                 _make_df(
-                    xhat_test_ctrl, "ctrl", "test", cell_types, idx_test_ctrl
+                    xhat_test_ctrl,
+                    "ctrl",
+                    "test",
+                    CELL_TYPES,
+                    idx_test_ctrl,
                 ),
                 _make_df(
                     xhat_test_ctrl_steered,
                     "ctrl_steered",
                     "test",
-                    cell_types,
+                    CELL_TYPES,
                     idx_test_ctrl,
                 ),
                 _make_df(
-                    xhat_test_stim, "stim", "test", cell_types, idx_test_stim
+                    xhat_test_stim,
+                    "stim",
+                    "test",
+                    CELL_TYPES,
+                    idx_test_stim,
                 ),
             ]
         )
@@ -992,7 +1000,7 @@ def _(
             ax=axes[1],
         ).set(title="Test Set")
 
-        fig.suptitle("Interferon Score", fontsize=18, fontweight="bold")
+        fig.suptitle("Interferon Score", fontsize=16)
 
         return fig
 
@@ -1007,25 +1015,122 @@ def _(mo):
 
 
 @app.cell
-def _(gene_names, genes_ISG, idx_train_ctrl, idx_train_stim, np, x_all):
-    x_np = x_all.numpy()
+def _(
+    CELL_TYPES,
+    GENES_ISG,
+    GENE_NAMES,
+    idx_test_ctrl,
+    np,
+    plt,
+    xhat_test_ctrl,
+    xhat_test_ctrl_steered,
+):
+    def _():
+        mask_isg = np.isin(GENE_NAMES, GENES_ISG)
 
-    genes_ISG_idx = np.where(np.isin(gene_names, genes_ISG))[0]
+        delta = xhat_test_ctrl_steered - xhat_test_ctrl
+        delta_mean_per_gene = np.mean(delta, axis=0)
 
-    diff_between_pre_post_ifn = x_np[idx_train_stim][:, genes_ISG_idx].mean(
-        0
-    ) - x_np[idx_train_ctrl][:, genes_ISG_idx].mean(0)
+        # cols (genes)
+        cols_isg = np.where(mask_isg)[0]
+        cols_rest = np.where(~mask_isg)[0]
+        cols_genes = np.concat([cols_isg, cols_rest])
 
-    top_isg_idx = genes_ISG_idx[
-        np.argsort(diff_between_pre_post_ifn)[::-1][:30]
-    ]
-    top_isg_genes = gene_names[top_isg_idx]
-    top_isg_genes
+        # rows (cells grouped by cell type)
+        ct = CELL_TYPES[idx_test_ctrl]
+        row_cells = np.argsort(ct, kind="stable")
+        ct_names = ct[row_cells]
+
+        heatmap_matrix = delta[row_cells][:, cols_genes]
+
+        fig, ax = plt.subplots(figsize=(16, 8), layout="constrained")
+        im = ax.imshow(
+            heatmap_matrix,
+            aspect="auto",
+            cmap="viridis",
+            interpolation="nearest",
+        )
+        fig.colorbar(
+            im, ax=ax, label="steered − ctrl (decoded log-expression)"
+        )
+
+        ax.axvline(len(cols_isg) - 0.5, color="white", ls="-.", lw=1)
+
+        # add cell types blocks on y-axis
+        bounds = np.where(ct_names[1:] != ct_names[:-1])[0] + 1
+        for b in bounds:
+            ax.axhline(b, color="white", ls="--", lw=1)
+        starts = np.concatenate([[0], bounds])
+        ends = np.concatenate([bounds, [len(ct_names)]])
+        ax.set_yticks((starts + ends) / 2, ct_names[starts])
+
+        # add gene blocks
+        top = ax.secondary_xaxis("top")
+        top.set_xticks(
+            [len(cols_isg) / 2, len(cols_isg) + len(cols_rest) / 2],
+            [
+                f"interferon genes ({len(cols_isg)})",
+                f"other genes ({len(cols_rest)})",
+            ],
+        )
+
+        # label genes whose mean change exceeds a threshold
+        thr = 0.5
+        mean_in_order = delta_mean_per_gene[cols_genes]
+        names_in_order = GENE_NAMES[cols_genes]
+        hits = np.where(mean_in_order > thr)[0]
+        hits_without_isg = hits[~np.isin(names_in_order[hits], GENES_ISG)]
+        ax.set_xticks(
+            hits_without_isg,
+            names_in_order[hits_without_isg],
+            rotation=90,
+        )
+
+        ax.set_xlabel(
+            f"Genes. Labels available for 'other genes' if $steered - ctrl > {thr}$"
+        )
+        ax.set_ylabel(f"Cell Types")
+
+        ax.grid(False)
+        fig.suptitle(
+            "Test Set: Change per Cell and Gene After Interferon Steering",
+            fontsize=16,
+        )
+
+        return fig
+
+    _()
 
 
 @app.cell
-def _():
-    return
+def _(GENES_ISG, GENE_NAMES, np, pl, xhat_test_ctrl, xhat_test_ctrl_steered):
+    def _():
+        top_n = 10
+
+        delta = xhat_test_ctrl_steered - xhat_test_ctrl
+        is_isg = np.isin(GENE_NAMES, GENES_ISG)
+
+        df = pl.DataFrame(
+            {
+                "gene": GENE_NAMES,
+                "group": np.where(is_isg, "interferon (Hallmark)", "other"),
+                "delta_steered": delta.mean(0),
+            }
+        )
+
+        return (
+            df.sort("delta_steered", descending=True)
+            .group_by("group", maintain_order=True)
+            .head(top_n)
+            .with_columns(
+                pl.col("delta_steered")
+                .rank("ordinal", descending=True)
+                .over("group")
+                .alias("rank")
+            )
+        )
+
+    _()
 
 
 if __name__ == "__main__":
