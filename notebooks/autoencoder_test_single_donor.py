@@ -116,21 +116,17 @@ def _(mo):
 def _(A, np, sc):
     def preprocess(
         adata: sc.AnnData,
-        min_cells: int = 10,
-        target_sum: float = 1e4,
-        n_top_genes: int = 2000,
-        batch_key: str = "replicate",
-        extra_genes: list[str] | None = None,
-    ) -> tuple[
-        sc.AnnData, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
-    ]:
+        min_cells: int,
+        target_sum: float,
+        n_top_genes: int,
+        batch_key: str,
+        extra_genes: list[str] | None,
+    ) -> tuple[sc.AnnData, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         ad = adata.copy()
         sc.pp.filter_genes(ad, min_cells=min_cells)
         sc.pp.normalize_total(ad, target_sum=target_sum)
         sc.pp.log1p(ad)
-        sc.pp.highly_variable_genes(
-            ad, n_top_genes=n_top_genes, batch=A.obs[batch_key]
-        )
+        sc.pp.highly_variable_genes(ad, n_top_genes=n_top_genes, batch=A.obs[batch_key])
 
         gene_mask = ad.var["highly_variable"]
         if extra_genes is not None:
@@ -155,7 +151,7 @@ def _(adata, pathways_hallmark, preprocess):
         adata=adata,
         min_cells=10,
         target_sum=1e4,
-        n_top_genes=2000,
+        n_top_genes=5_000,
         batch_key="replicate",
         extra_genes=pathways_hallmark["Interferon Alpha Response"],
     )
@@ -436,7 +432,7 @@ def _(
         train_loader=train_loader,
         val_loader=val_loader,
         device=device,
-        epochs=50,
+        epochs=100,
     )
     return device, history, model
 
@@ -554,7 +550,6 @@ def _(conditions, device, model, run_inference, test_idx, trainval_idx, x_arr):
         idx_trainval_stim,
         xhat_arr,
         xhat_test_ctrl,
-        xhat_test_stim,
     )
 
 
@@ -691,11 +686,10 @@ def _(
     )
 
     df_pca
-    return (df_pca,)
 
 
 @app.cell
-def _(np, pl, plt, sns):
+def _(create_pca_df, np, pl, plt, sns):
     def plot_steering_pca(df, split):
 
         n_cols = 4
@@ -714,9 +708,7 @@ def _(np, pl, plt, sns):
             constrained_layout=True,
         )
 
-        subfigs = fig.subfigures(
-            2, 1, height_ratios=[1.3, n_rows_celltypes], squeeze=False
-        )
+        subfigs = fig.subfigures(2, 1, height_ratios=[1.3, n_rows_celltypes], squeeze=False)
         top, bottom = subfigs[:, 0]
 
         # top: all cells by condition and by donor
@@ -741,9 +733,7 @@ def _(np, pl, plt, sns):
             ax.legend(markerscale=5)
 
         # bottom: one panel per cell type
-        ax_ct = bottom.subplots(
-            n_rows_celltypes, n_cols, sharex=True, sharey=True, squeeze=False
-        )
+        ax_ct = bottom.subplots(n_rows_celltypes, n_cols, sharex=True, sharey=True, squeeze=False)
 
         for ax, ct in zip(ax_ct.flat, cell_types_unique):
             ax.scatter(pdf["pc1"], pdf["pc2"], s=1, c="lightgrey")
@@ -777,23 +767,50 @@ def _(np, pl, plt, sns):
             title_fontsize=14,
         )
 
-        fig.suptitle(
-            f"Latent Space Steering - {split.title()} Split", fontsize=16
-        )
+        fig.suptitle(f"Latent Space Steering - {split.title()} Split", fontsize=16)
 
         return fig
 
-    return (plot_steering_pca,)
+    def create_figure_steering_pca(h_arr, h_steered, split_idx, cell_types, donors):
+        df = create_pca_df(h_arr, h_steered, split_idx, cell_types, donors)
+        figs = {split: plot_steering_pca(df, split) for split in ("train", "test")}
+
+        return figs
+
+    return (create_figure_steering_pca,)
+
+
+@app.cell
+def _(
+    cell_types,
+    create_figure_steering_pca,
+    donors,
+    h_arr,
+    h_test_ctrl_steered,
+    h_trainval_ctrl_steered,
+    idx_test_ctrl,
+    idx_test_stim,
+    idx_trainval_ctrl,
+    idx_trainval_stim,
+):
+    figure_steering_pca = create_figure_steering_pca(
+        h_arr=h_arr,
+        h_steered={"train": h_trainval_ctrl_steered, "test": h_test_ctrl_steered},
+        split_idx={
+            ("train", "ctrl"): idx_trainval_ctrl,
+            ("train", "stim"): idx_trainval_stim,
+            ("test", "ctrl"): idx_test_ctrl,
+            ("test", "stim"): idx_test_stim,
+        },
+        cell_types=cell_types,
+        donors=donors,
+    )
+    return (figure_steering_pca,)
 
 
 @app.cell(expand_output=True)
-def _(df_pca, plot_steering_pca):
-    plot_steering_pca(df_pca, "train")
-
-
-@app.cell(expand_output=True)
-def _(df_pca, plot_steering_pca):
-    plot_steering_pca(df_pca, "test")
+def _(figure_steering_pca, mo):
+    mo.vstack([figure_steering_pca["train"], figure_steering_pca["test"]])
 
 
 @app.cell(hide_code=True)
@@ -805,23 +822,14 @@ def _(mo):
 
 @app.cell
 def _(np, pl, plt, sns):
-    def create_pathway_score_df(
-        xhat_arr,
-        xhat_steered,
-        split_idx,
-        pathway,
-        gene_names,
-        cell_types,
-    ):
+    def create_pathway_score_df(xhat_arr, xhat_steered, split_idx, pathway, gene_names, cell_types):
         idx_genes = np.where(np.isin(gene_names, pathway))[0]
 
         frames = []
         for (split, condition), i in split_idx.items():
             groups = [(condition, xhat_arr[i])]
-
             if condition == "ctrl":
                 groups.append(("ctrl_steered", xhat_steered[split]))
-
             for cond, xhat in groups:
                 frames.append(
                     pl.DataFrame(
@@ -834,22 +842,22 @@ def _(np, pl, plt, sns):
                     )
                 )
 
-        return pl.concat(frames), len(idx_genes)
+        coverage = {"n_in_model": len(idx_genes), "n_in_pathway": len(set(pathway))}
+        return pl.concat(frames), coverage
 
-    def plot_pathway_score(df, title, n_genes, splits=("train", "test")):
+    def plot_pathway_score(df, title, coverage, splits=("train", "test")):
         conditions_unique = ["ctrl", "ctrl_steered", "stim"]
         cell_types_unique = sorted(df["cell_type"].unique().to_list())
 
         fig, axes = plt.subplots(
             len(splits),
             1,
-            figsize=(15, 2 * len(splits)),
+            figsize=(15, 3.5 * len(splits)),
             sharex=True,
             sharey=True,
             layout="constrained",
             squeeze=False,
         )
-
         for ax, split in zip(axes[:, 0], splits):
             sns.violinplot(
                 df.filter(pl.col("split") == split).to_pandas(),
@@ -863,203 +871,187 @@ def _(np, pl, plt, sns):
                 ax=ax,
             ).set(title=f"{split.title()} Split", ylabel="score", xlabel="")
 
-        fig.suptitle(f"{title} ({n_genes} genes)", fontsize=16)
-
+        fig.suptitle(
+            f"{title} ({coverage['n_in_model']}/{coverage['n_in_pathway']} genes in model)",
+            fontsize=16,
+        )
         return fig
 
-    return create_pathway_score_df, plot_pathway_score
+    def pathway_score_figure(
+        name, pathways, xhat_arr, xhat_steered, split_idx, gene_names, cell_types
+    ):
+        """Look up the pathway by name, build the scores, and plot; the title always matches the data."""
+        df, coverage = create_pathway_score_df(
+            xhat_arr, xhat_steered, split_idx, pathways[name], gene_names, cell_types
+        )
+        return plot_pathway_score(df, name, coverage), df
+
+    return (pathway_score_figure,)
 
 
 @app.cell
 def _(
     cell_types,
-    create_pathway_score_df,
     gene_names,
     idx_test_ctrl,
     idx_test_stim,
     idx_trainval_ctrl,
     idx_trainval_stim,
+    pathway_score_figure,
     pathways_hallmark,
     xhat_arr,
     xhat_test_ctrl_steered,
     xhat_trainval_ctrl_steered,
 ):
-    df_ifng, n = create_pathway_score_df(
+    _fig, _ = pathway_score_figure(
+        name="Interferon Alpha Response",
+        pathways=pathways_hallmark,
         xhat_arr=xhat_arr,
-        xhat_steered={
-            "train": xhat_trainval_ctrl_steered,
-            "test": xhat_test_ctrl_steered,
-        },
+        xhat_steered={"train": xhat_trainval_ctrl_steered, "test": xhat_test_ctrl_steered},
         split_idx={
             ("train", "ctrl"): idx_trainval_ctrl,
             ("train", "stim"): idx_trainval_stim,
             ("test", "ctrl"): idx_test_ctrl,
             ("test", "stim"): idx_test_stim,
         },
-        pathway=pathways_hallmark["Interferon Alpha Response"],
         gene_names=gene_names,
         cell_types=cell_types,
     )
-    return df_ifng, n
-
-
-@app.cell
-def _(df_ifng, n, plot_pathway_score):
-    plot_pathway_score(df_ifng, "Interferon Gamma Response", n)
-
-
-@app.cell
-def _(df_ifng, n, plot_pathway_score):
-    plot_pathway_score(df_ifng, "Interferon Alpha Response", n)
-
-
-@app.cell
-def _():
-    # def plot_pathway_score(genes_pathway: list, title: str):
-
-    #     idx_genes = np.where(np.isin(gene_names, genes_pathway))[0]
-    #     score = lambda x: x[:, idx_genes].mean(axis=1)
-
-    #     def _make_df(xhat, condition, split, idx):
-    #         return pl.DataFrame(
-    #             {
-    #                 "cell_type": cell_types[idx],
-    #                 "condition": condition,
-    #                 "split": split,
-    #                 "score": score(xhat),
-    #             }
-    #         )
-
-    #     df = pl.concat(
-    #         [
-    #             _make_df(xhat_train_ctrl, "ctrl", "train", idx_train_ctrl),
-    #             _make_df(
-    #                 xhat_train_ctrl_steered,
-    #                 "ctrl_steered",
-    #                 "train",
-    #                 idx_train_ctrl,
-    #             ),
-    #             _make_df(xhat_train_stim, "stim", "train", idx_train_stim),
-    #             _make_df(xhat_test_ctrl, "ctrl", "test", idx_test_ctrl),
-    #             _make_df(
-    #                 xhat_test_ctrl_steered,
-    #                 "ctrl_steered",
-    #                 "test",
-    #                 idx_test_ctrl,
-    #             ),
-    #             _make_df(xhat_test_stim, "stim", "test", idx_test_stim),
-    #         ]
-    #     )
-
-    #     order_ct = sorted(df["cell_type"].unique().to_list())
-    #     fig, axes = plt.subplots(
-    #         2,
-    #         1,
-    #         figsize=(15, 8),
-    #         sharex=True,
-    #         sharey=True,
-    #         layout="constrained",
-    #     )
-    #     for ax, split in zip(axes, ["train", "test"]):
-    #         sns.violinplot(
-    #             df.filter(pl.col("split") == split).to_pandas(),
-    #             x="cell_type",
-    #             y="score",
-    #             hue="condition",
-    #             order=order_ct,
-    #             hue_order=["ctrl", "ctrl_steered", "stim"],
-    #             cut=0,
-    #             inner="quartile",
-    #             ax=ax,
-    #         ).set(title=f"{split.capitalize()} Set", ylabel="score")
-    #     fig.suptitle(f"{title} ({len(idx_genes)} genes)", fontsize=16)
-    #     return fig
-    return
-
-
-@app.cell
-def _():
-    # plot_pathway_score(
-    #     genes_pathway=pathway_ifn_alpha,
-    #     title="Interferon Gamma Response",
-    # )
-    return
-
-
-@app.cell
-def _():
-    # plot_pathway_score(
-    #     genes_pathway=HALLMARK["Oxidative Phosphorylation"],
-    #     title="Oxidative Phosphorylation",
-    # )
-    return
+    _fig
 
 
 @app.cell
 def _(
-    GENE_NAMES,
-    HALLMARK,
-    np,
-    pl,
-    plt,
-    xhat_test_ctrl,
+    cell_types,
+    gene_names,
+    idx_test_ctrl,
+    idx_test_stim,
+    idx_trainval_ctrl,
+    idx_trainval_stim,
+    pathway_score_figure,
+    pathways_hallmark,
+    xhat_arr,
     xhat_test_ctrl_steered,
-    xhat_test_stim,
+    xhat_trainval_ctrl_steered,
 ):
-    def _(
-        skip_pathways_with_less_than_n_genes: int, label_top_n_pathways: int
+    _fig, _ = pathway_score_figure(
+        name="Interferon Gamma Response",
+        pathways=pathways_hallmark,
+        xhat_arr=xhat_arr,
+        xhat_steered={"train": xhat_trainval_ctrl_steered, "test": xhat_test_ctrl_steered},
+        split_idx={
+            ("train", "ctrl"): idx_trainval_ctrl,
+            ("train", "stim"): idx_trainval_stim,
+            ("test", "ctrl"): idx_test_ctrl,
+            ("test", "stim"): idx_test_stim,
+        },
+        gene_names=gene_names,
+        cell_types=cell_types,
+    )
+    _fig
+
+
+@app.cell
+def _(
+    cell_types,
+    gene_names,
+    idx_test_ctrl,
+    idx_test_stim,
+    idx_trainval_ctrl,
+    idx_trainval_stim,
+    pathway_score_figure,
+    pathways_hallmark,
+    xhat_arr,
+    xhat_test_ctrl_steered,
+    xhat_trainval_ctrl_steered,
+):
+    _fig, _ = pathway_score_figure(
+        name="Oxidative Phosphorylation",
+        pathways=pathways_hallmark,
+        xhat_arr=xhat_arr,
+        xhat_steered={"train": xhat_trainval_ctrl_steered, "test": xhat_test_ctrl_steered},
+        split_idx={
+            ("train", "ctrl"): idx_trainval_ctrl,
+            ("train", "stim"): idx_trainval_stim,
+            ("test", "ctrl"): idx_test_ctrl,
+            ("test", "stim"): idx_test_stim,
+        },
+        gene_names=gene_names,
+        cell_types=cell_types,
+    )
+    _fig
+
+
+@app.cell
+def _(np, pl, plt):
+    def create_pathway_delta_df(
+        xhat_ctrl, xhat_ctrl_steered, xhat_stim, pathways, gene_names, min_genes=25
     ):
         rows = []
-        for name, genes in HALLMARK.items():
-            idx_g = np.where(np.isin(GENE_NAMES, genes))[0]
 
-            if len(idx_g) < skip_pathways_with_less_than_n_genes:
+        for name, genes in pathways.items():
+            idx_g = np.where(np.isin(gene_names, genes))[0]
+            if len(idx_g) < min_genes:
                 continue
-
-            calc_pathway_score = lambda x: x[:, idx_g].mean()
+            base = xhat_ctrl[:, idx_g].mean()
             rows.append(
                 {
                     "pathway": name,
-                    "n_genes": len(idx_g),
-                    "delta_steered": calc_pathway_score(xhat_test_ctrl_steered)
-                    - calc_pathway_score(xhat_test_ctrl),
-                    "delta_real": calc_pathway_score(xhat_test_stim)
-                    - calc_pathway_score(xhat_test_ctrl),
+                    "n_in_model": len(idx_g),
+                    "n_in_pathway": len(set(genes)),
+                    "delta_steered": xhat_ctrl_steered[:, idx_g].mean() - base,
+                    "delta_real": xhat_stim[:, idx_g].mean() - base,
                 }
             )
 
-        df = pl.DataFrame(rows).sort("delta_real", descending=True)
+        return pl.DataFrame(rows).sort("delta_real", descending=True)
 
+    def plot_pathway_delta(df, title, label_top_n=7):
         fig, ax = plt.subplots(figsize=(15, 7), constrained_layout=True)
+        ax.scatter(df["delta_real"], df["delta_steered"], s=df["n_in_model"], alpha=0.6)
 
-        ax.scatter(
-            df["delta_real"],
-            df["delta_steered"],
-            s=df["n_genes"],
-            alpha=0.6,
-        )
-        for r in df.head(label_top_n_pathways).iter_rows(named=True):
+        for r in df.head(label_top_n).iter_rows(named=True):
             ax.annotate(
                 r["pathway"],
                 (r["delta_real"], r["delta_steered"]),
                 xytext=(6, 0),
                 textcoords="offset points",
             )
+
         vals = df.select(["delta_real", "delta_steered"]).to_numpy()
         lim = [vals.min(), vals.max()]
+
         ax.plot(lim, lim, color="gray", ls="--")
-        ax.set(
-            xlabel="real change (stim − ctrl)",
-            ylabel="steered change (steered − ctrl)",
-        )
-        fig.suptitle(
-            "Held-out donor: Hallmark pathways, steered vs real (dot size = number of genes)",
-            fontsize=16,
-        )
+        ax.set(xlabel="real change (stim − ctrl)", ylabel="steered change (steered − ctrl)")
+
+        fig.suptitle(f"{title} (dot size = genes in model)", fontsize=16)
 
         return fig
 
-    _(skip_pathways_with_less_than_n_genes=25, label_top_n_pathways=7)
+    return create_pathway_delta_df, plot_pathway_delta
+
+
+@app.cell
+def _(
+    create_pathway_delta_df,
+    gene_names,
+    idx_test_ctrl,
+    idx_test_stim,
+    pathways_hallmark,
+    plot_pathway_delta,
+    xhat_arr,
+    xhat_test_ctrl_steered,
+):
+    _df = create_pathway_delta_df(
+        xhat_ctrl=xhat_arr[idx_test_ctrl],
+        xhat_ctrl_steered=xhat_test_ctrl_steered,
+        xhat_stim=xhat_arr[idx_test_stim],
+        pathways=pathways_hallmark,
+        gene_names=gene_names,
+        min_genes=25,
+    )
+
+    plot_pathway_delta(_df, "Held-Out Donor: Hallmark Pathways (Steered vs Real)", label_top_n=5)
 
 
 @app.cell(hide_code=True)
@@ -1072,48 +1064,41 @@ def _(mo):
 
 
 @app.cell
-def _(
-    CELL_TYPES,
-    GENES_ISG,
-    GENE_NAMES,
-    idx_test_ctrl,
-    np,
-    plt,
-    xhat_test_ctrl,
-    xhat_test_ctrl_steered,
-):
-    def _():
-        mask_isg = np.isin(GENE_NAMES, GENES_ISG)
+def _(np, plt):
+    def plot_steering_delta_heatmap(
+        xhat_ctrl,
+        xhat_ctrl_steered,
+        cell_types,
+        gene_names,
+        genes_pathway,
+        pathway_label="interferon genes",
+        label_thr=0.5,
+        title="Change per Cell and Gene After Steering",
+    ):
 
-        delta = xhat_test_ctrl_steered - xhat_test_ctrl
-        delta_mean_per_gene = np.mean(delta, axis=0)
+        delta = xhat_ctrl_steered - xhat_ctrl
+        delta_mean_per_gene = delta.mean(axis=0)
 
-        # cols (genes)
-        cols_isg = np.where(mask_isg)[0]
-        cols_rest = np.where(~mask_isg)[0]
-        cols_genes = np.concat([cols_isg, cols_rest])
+        # columns: pathway genes first, then the rest
+        mask_pathway = np.isin(gene_names, genes_pathway)
+        cols_pathway = np.where(mask_pathway)[0]
+        cols_rest = np.where(~mask_pathway)[0]
+        cols_genes = np.concatenate([cols_pathway, cols_rest])
 
-        # rows (cells grouped by cell type)
-        ct = CELL_TYPES[idx_test_ctrl]
-        row_cells = np.argsort(ct, kind="stable")
-        ct_names = ct[row_cells]
-
-        heatmap_matrix = delta[row_cells][:, cols_genes]
+        # rows: cells grouped by cell type
+        row_cells = np.argsort(cell_types, kind="stable")
+        ct_names = cell_types[row_cells]
 
         fig, ax = plt.subplots(figsize=(16, 8), layout="constrained")
         im = ax.imshow(
-            heatmap_matrix,
-            aspect="auto",
-            cmap="viridis",
-            interpolation="nearest",
+            delta[row_cells][:, cols_genes], aspect="auto", cmap="viridis", interpolation="nearest"
         )
-        fig.colorbar(
-            im, ax=ax, label="steered − ctrl (decoded log-expression)"
-        )
+        fig.colorbar(im, ax=ax, label="steered − ctrl (decoded log-expression)")
 
-        ax.axvline(len(cols_isg) - 0.5, color="white", ls="-.", lw=1)
+        # separator between gene blocks
+        ax.axvline(len(cols_pathway) - 0.5, color="white", ls="-.", lw=1)
 
-        # add cell types blocks on y-axis
+        # cell-type blocks on the y-axis
         bounds = np.where(ct_names[1:] != ct_names[:-1])[0] + 1
         for b in bounds:
             ax.axhline(b, color="white", ls="--", lw=1)
@@ -1121,51 +1106,60 @@ def _(
         ends = np.concatenate([bounds, [len(ct_names)]])
         ax.set_yticks((starts + ends) / 2, ct_names[starts])
 
-        # add gene blocks
+        # gene-block labels on top
         top = ax.secondary_xaxis("top")
         top.set_xticks(
-            [len(cols_isg) / 2, len(cols_isg) + len(cols_rest) / 2],
-            [
-                f"interferon genes ({len(cols_isg)})",
-                f"other genes ({len(cols_rest)})",
-            ],
+            [len(cols_pathway) / 2, len(cols_pathway) + len(cols_rest) / 2],
+            [f"{pathway_label} ({len(cols_pathway)})", f"other genes ({len(cols_rest)})"],
         )
 
-        # label genes whose mean change exceeds a threshold
-        thr = 0.5
+        # label non-pathway genes whose mean change exceeds the threshold
         mean_in_order = delta_mean_per_gene[cols_genes]
-        names_in_order = GENE_NAMES[cols_genes]
-        hits = np.where(mean_in_order > thr)[0]
-        hits_without_isg = hits[~np.isin(names_in_order[hits], GENES_ISG)]
-        ax.set_xticks(
-            hits_without_isg,
-            names_in_order[hits_without_isg],
-            rotation=90,
-        )
+        names_in_order = gene_names[cols_genes]
+        hits = np.where(mean_in_order > label_thr)[0]
+        hits_other = hits[~np.isin(names_in_order[hits], genes_pathway)]
+        ax.set_xticks(hits_other, names_in_order[hits_other], rotation=90)
 
-        ax.set_xlabel(
-            f"Genes. Labels available for 'other genes' if $steered - ctrl > {thr}$"
+        ax.set(
+            xlabel=f"Genes (other genes labelled if mean steered − ctrl > {label_thr})",
+            ylabel="Cell type",
         )
-        ax.set_ylabel(f"Cell Types")
-
         ax.grid(False)
-        fig.suptitle(
-            "Test Set: Change per Cell and Gene After Interferon Steering",
-            fontsize=16,
-        )
-
+        fig.suptitle(title, fontsize=16)
         return fig
 
-    _()
+    return (plot_steering_delta_heatmap,)
 
 
 @app.cell
-def _():
-    return
+def _(
+    cell_types,
+    gene_names,
+    idx_test_ctrl,
+    pathways_hallmark,
+    plot_steering_delta_heatmap,
+    xhat_arr,
+    xhat_test_ctrl_steered,
+):
+    plot_steering_delta_heatmap(
+        xhat_ctrl=xhat_arr[idx_test_ctrl],
+        xhat_ctrl_steered=xhat_test_ctrl_steered,
+        cell_types=cell_types[idx_test_ctrl],
+        gene_names=gene_names,
+        genes_pathway=pathways_hallmark["Interferon Alpha Response"],
+        title="Test Set: Change per Cell and Gene After Interferon Steering",
+    )
 
 
 @app.cell
-def _(GENES_ISG, GENE_NAMES, np, pl, xhat_test_ctrl, xhat_test_ctrl_steered):
+def _(
+    gene_names,
+    np,
+    pathways_hallmark,
+    pl,
+    xhat_test_ctrl,
+    xhat_test_ctrl_steered,
+):
     def find_most_steered_genes(
         xhat_ctrl_steered,
         xhat_ctrl,
@@ -1190,18 +1184,15 @@ def _(GENES_ISG, GENE_NAMES, np, pl, xhat_test_ctrl, xhat_test_ctrl_steered):
             .group_by("group", maintain_order=True)
             .head(top_n)
             .with_columns(
-                pl.col("delta_steered")
-                .rank("ordinal", descending=True)
-                .over("group")
-                .alias("rank")
+                pl.col("delta_steered").rank("ordinal", descending=True).over("group").alias("rank")
             )
         )
 
     find_most_steered_genes(
         xhat_ctrl_steered=xhat_test_ctrl_steered,
         xhat_ctrl=xhat_test_ctrl,
-        gene_names=GENE_NAMES,
-        gene_pathway=GENES_ISG,
+        gene_names=gene_names,
+        gene_pathway=pathways_hallmark["Interferon Alpha Response"],
         top_n=10,
     )
 
