@@ -36,6 +36,7 @@ def _():
     import torch
     import torch.nn as nn
     from torch.utils.data import TensorDataset, DataLoader
+    from ignite.utils import manual_seed
     from ignite.metrics import Accuracy, Loss
     from ignite.handlers import EarlyStopping
     from ignite.engine import (
@@ -46,6 +47,10 @@ def _():
     )
 
     sns.set_style("darkgrid")
+
+    SEED = 99
+
+    manual_seed(SEED)
     return (
         A,
         DataLoader,
@@ -94,9 +99,10 @@ def _(pertpy, sc):
 @app.cell
 def _(gseapy, load_data):
     adata = load_data("kang2018")
-    hallmark = gseapy.get_library("MSigDB_Hallmark_2020", organism="Human")
-    pathway_ifn_alpha = hallmark["Interferon Alpha Response"]
-    return adata, pathway_ifn_alpha
+    pathways_hallmark = gseapy.get_library(
+        "MSigDB_Hallmark_2020", organism="Human"
+    )
+    return adata, pathways_hallmark
 
 
 @app.cell(hide_code=True)
@@ -115,7 +121,9 @@ def _(A, np, sc):
         n_top_genes: int = 2000,
         batch_key: str = "replicate",
         extra_genes: list[str] | None = None,
-    ) -> tuple[sc.AnnData, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[
+        sc.AnnData, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
+    ]:
         ad = adata.copy()
         sc.pp.filter_genes(ad, min_cells=min_cells)
         sc.pp.normalize_total(ad, target_sum=target_sum)
@@ -130,29 +138,35 @@ def _(A, np, sc):
 
         ad = ad[:, gene_mask].copy()
 
+        x_arr = ad.X.toarray()
         gene_names = ad.var_names.to_numpy()
         cell_types = ad.obs["cell_type"].astype(str).to_numpy()
         donors = ad.obs[batch_key].astype(str).to_numpy()
         conditions = ad.obs["label"].astype(str).to_numpy()
 
-        return ad, gene_names, cell_types, donors, conditions
+        return ad, x_arr, gene_names, cell_types, donors, conditions
 
     return (preprocess,)
 
 
 @app.cell
-def _(adata, pathway_ifn_alpha, preprocess):
-    ad, gene_names, cell_types, donors, conditions = preprocess(
+def _(adata, pathways_hallmark, preprocess):
+    ad, x_arr, gene_names, cell_types, donors, conditions = preprocess(
         adata=adata,
         min_cells=10,
         target_sum=1e4,
         n_top_genes=2000,
         batch_key="replicate",
-        extra_genes=pathway_ifn_alpha,
+        extra_genes=pathways_hallmark["Interferon Alpha Response"],
     )
-    print(f"(cells, genes) = {ad.shape}")
-    print(gene_names.shape, cell_types.shape, donors.shape, conditions.shape)
-    return ad, donors
+    print(f"(cells, genes) = {x_arr.shape}")
+    print(
+        gene_names.shape,
+        cell_types.shape,
+        donors.shape,
+        conditions.shape,
+    )
+    return cell_types, conditions, donors, gene_names, x_arr
 
 
 @app.cell(hide_code=True)
@@ -177,20 +191,22 @@ def _(donors, itertools, np):
         return folds
 
     folds = traintest_split_leaveonedonorout(donors=donors, n_test=1)
-    print(f"Number of folds = {len(folds)}")
 
     fold_id = 0
-    print(f"\nFold {fold_id} has the following.")
     train_donors = folds[fold_id]["train"]
     test_donors = folds[fold_id]["test"]
+
+    print(f"Number of folds = {len(folds)}")
+    print(f"\nFold {fold_id} has the following.")
     print(f"train: {train_donors}")
     print(f"test: {test_donors}")
+    return test_donors, train_donors
 
 
 @app.cell
-def _(DataLoader, TensorDataset, np, sk):
-    def create_dataloaders(
-        x_all,
+def _(DataLoader, TensorDataset, np, sk, torch):
+    def create_autonencoder_dataloader(
+        x_arr,
         donors,
         train_donors,
         test_donors,
@@ -213,84 +229,76 @@ def _(DataLoader, TensorDataset, np, sk):
             stratify=strata[trainval_idx],
         )
 
-        loaders = {
-            "train": DataLoader(
-                TensorDataset(x_all[train_idx]),
-                batch_size=batch_size,
-                shuffle=True,
-            ),
-            "val": DataLoader(
-                TensorDataset(x_all[val_idx]),
-                batch_size=batch_size,
-                shuffle=False,
-            ),
-            "test": DataLoader(
-                TensorDataset(x_all[test_idx]),
-                batch_size=batch_size,
-                shuffle=False,
-            ),
-        }
-
-        idx = {
-            "trainval": trainval_idx,
-            "train": train_idx,
-            "val": val_idx,
-            "test": test_idx,
-        }
-        return loaders, idx
-
-    return
-
-
-@app.cell
-def _(
-    DataLoader,
-    TensorDataset,
-    ad,
-    np,
-    sk,
-    test_idx,
-    test_replicates,
-    torch,
-    train_idx,
-    train_replicates,
-    val_idx,
-):
-    def create_dataloaders(donors, train_donors, test_donors):
-        trainval_idx = np.where(np.isin(donors, train_donors))[0]
-        test_idx = np.where(np.isin(donors, test_donors))[0]
-
-        strata = (
-            ad.obs["replicate"].astype(str) + "_" + ad.obs["label"].astype(str)
-        ).to_numpy()
-        train_idx, val_idx = sk.model_selection.train_test_split(
-            trainval_idx,
-            test_size=0.1,
-            random_state=99,
-            stratify=strata[trainval_idx],
-        )
-
-        x_all = torch.tensor(ad.X.toarray(), dtype=torch.float32)
+        x_all = torch.tensor(x_arr, dtype=torch.float32)
         x_train = x_all[train_idx]
         x_val = x_all[val_idx]
         x_test = x_all[test_idx]
 
-        loader_train = DataLoader(
-            TensorDataset(x_train), batch_size=1024, shuffle=True
+        train_loader = DataLoader(
+            TensorDataset(x_train), batch_size=batch_size, shuffle=True
         )
-        loader_val = DataLoader(
-            TensorDataset(x_val), batch_size=1024, shuffle=False
+        val_loader = DataLoader(
+            TensorDataset(x_val), batch_size=batch_size, shuffle=False
         )
-        loader_test = DataLoader(
-            TensorDataset(x_test), batch_size=1024, shuffle=False
+        test_loader = DataLoader(
+            TensorDataset(x_test), batch_size=batch_size, shuffle=False
         )
 
-    print(
-        f"train: {len(train_idx)} cells | val: {len(val_idx)} cells | test: {len(test_idx)} cells"
+        return (
+            train_loader,
+            val_loader,
+            test_loader,
+            trainval_idx,
+            train_idx,
+            val_idx,
+            test_idx,
+        )
+
+    return (create_autonencoder_dataloader,)
+
+
+@app.cell
+def _(
+    conditions,
+    create_autonencoder_dataloader,
+    donors,
+    test_donors,
+    train_donors,
+    x_arr,
+):
+    (
+        train_loader,
+        val_loader,
+        test_loader,
+        trainval_idx,
+        train_idx,
+        val_idx,
+        test_idx,
+    ) = create_autonencoder_dataloader(
+        x_arr=x_arr,
+        donors=donors,
+        train_donors=train_donors,
+        test_donors=test_donors,
+        conditions=conditions,
+        val_size=0.1,
+        batch_size=1024,
+        seed=99,
+    )
+    return (
+        test_idx,
+        test_loader,
+        train_idx,
+        train_loader,
+        trainval_idx,
+        val_idx,
+        val_loader,
     )
 
+
+@app.cell
+def _(test_idx, train_idx, val_idx):
     print(
-        f"train/val donors: {sorted(train_replicates)}\ntest donors: {sorted(test_replicates)}"
+        f"train: {len(train_idx)} cells | val: {len(val_idx)} cells | test: {len(test_idx)} cells"
     )
 
 
@@ -323,7 +331,89 @@ def _(nn):
 
 
 @app.cell
-def _(AutoEncoder, nn, torch, x_train):
+def _(EarlyStopping, Engine, Events, Loss, test_loader, torch):
+    def run_training(
+        model,
+        optimiser,
+        criterion,
+        train_loader,
+        val_loader,
+        device,
+        epochs,
+    ):
+        def train_step(engine, batch):
+            model.train()
+            x = batch[0].to(device)
+            optimiser.zero_grad()
+            _, x_hat = model(x)
+            loss = criterion(x_hat, x)
+            loss.backward()
+            optimiser.step()
+            return loss.item()
+
+        def eval_step(engine, batch):
+            model.eval()
+            with torch.no_grad():
+                x = batch[0].to(device)
+                _, x_hat = model(x)
+                return x_hat, x
+
+        def score_function(engine):
+            return -engine.state.metrics["loss"]
+
+        trainer = Engine(train_step)
+        train_evaluator = Engine(eval_step)
+        val_evaluator = Engine(eval_step)
+
+        Loss(criterion).attach(train_evaluator, "loss")
+        Loss(criterion).attach(val_evaluator, "loss")
+
+        history = []
+
+        early_stop = EarlyStopping(
+            patience=20, score_function=score_function, trainer=trainer
+        )
+
+        val_evaluator.add_event_handler(Events.COMPLETED, early_stop)
+
+        @trainer.on(Events.EPOCH_COMPLETED)
+        def log_results(engine):
+            train_evaluator.run(train_loader)
+            val_evaluator.run(val_loader)
+            tr = train_evaluator.state.metrics["loss"]
+            va = val_evaluator.state.metrics["loss"]
+            history.append(
+                {"epoch": engine.state.epoch, "train": tr, "val": va}
+            )
+
+            if engine.state.epoch % 10 == 0:
+                print(
+                    f"Epoch {engine.state.epoch:3d} | train MSE {tr:.4f} | val MSE {va:.4f}"
+                )
+
+        trainer.run(train_loader, max_epochs=epochs)
+
+        val_evaluator.run(train_loader)
+        print(f"\nTrain MSE: {val_evaluator.state.metrics['loss']:.4f}")
+
+        val_evaluator.run(test_loader)
+        print(f"Test MSE: {val_evaluator.state.metrics['loss']:.4f}")
+
+        return model, history
+
+    return (run_training,)
+
+
+@app.cell
+def _(
+    AutoEncoder,
+    gene_names,
+    nn,
+    run_training,
+    torch,
+    train_loader,
+    val_loader,
+):
     device = (
         "cuda"
         if torch.cuda.is_available()
@@ -333,107 +423,38 @@ def _(AutoEncoder, nn, torch, x_train):
     )
 
     model = AutoEncoder(
-        n_genes=x_train.shape[1],
+        n_genes=len(gene_names),
         n_hidden_1=256,
         n_hidden_2=100,
         n_latent=32,
     ).to(device)
 
-    optimiser = torch.optim.Adam(model.parameters(), lr=1e-3)
-    criterion = nn.MSELoss()
-    return criterion, device, model, optimiser
-
-
-@app.cell
-def _(
-    EarlyStopping,
-    Engine,
-    Events,
-    Loss,
-    criterion,
-    device,
-    loader_train,
-    loader_val,
-    model,
-    optimiser,
-    torch,
-):
-    def train_step(engine, batch):
-        model.train()
-        x = batch[0].to(device)
-        optimiser.zero_grad()
-        _, x_hat = model(x)
-        loss = criterion(x_hat, x)
-        loss.backward()
-        optimiser.step()
-        return loss.item()
-
-    def eval_step(engine, batch):
-        model.eval()
-        with torch.no_grad():
-            x = batch[0].to(device)
-            _, x_hat = model(x)
-            return x_hat, x
-
-    trainer = Engine(train_step)
-    train_evaluator = Engine(eval_step)
-    val_evaluator = Engine(eval_step)
-
-    Loss(criterion).attach(train_evaluator, "loss")
-    Loss(criterion).attach(val_evaluator, "loss")
-
-    history = []
-
-    def score_function(engine):
-        return -engine.state.metrics["loss"]
-
-    early_stop = EarlyStopping(
-        patience=20, score_function=score_function, trainer=trainer
+    model, history = run_training(
+        model=model,
+        optimiser=torch.optim.Adam(model.parameters(), lr=1e-3),
+        criterion=nn.MSELoss(),
+        train_loader=train_loader,
+        val_loader=val_loader,
+        device=device,
+        epochs=50,
     )
-
-    val_evaluator.add_event_handler(Events.COMPLETED, early_stop)
-
-    @trainer.on(Events.EPOCH_COMPLETED)
-    def log_results(engine):
-        train_evaluator.run(loader_train)
-        val_evaluator.run(loader_val)
-        tr = train_evaluator.state.metrics["loss"]
-        va = val_evaluator.state.metrics["loss"]
-        history.append({"epoch": engine.state.epoch, "train": tr, "val": va})
-
-        if engine.state.epoch % 10 == 0:
-            print(
-                f"Epoch {engine.state.epoch:3d} | train MSE {tr:.4f} | val MSE {va:.4f}"
-            )
-
-    return history, trainer, val_evaluator
-
-
-@app.cell
-def _(loader_train, trainer):
-    trainer.run(loader_train, max_epochs=50)
+    return device, history, model
 
 
 @app.cell
 def _(history, pl, plt):
-    df_hist = pl.DataFrame(history)
+    def plot_training_curves(history):
+        df_hist = pl.DataFrame(history)
 
-    fig, ax = plt.subplots(figsize=(15, 4))
-    ax.plot(df_hist["epoch"], df_hist["train"], label="train")
-    ax.plot(df_hist["epoch"], df_hist["val"], label="val")
-    ax.set(xlabel="epoch", ylabel="MSE", title="Model training curve")
-    ax.legend()
+        fig, ax = plt.subplots(figsize=(15, 4))
+        ax.plot(df_hist["epoch"], df_hist["train"], label="train")
+        ax.plot(df_hist["epoch"], df_hist["val"], label="val")
+        ax.set(xlabel="Epoch", ylabel="MSE", title="Model Training Curve")
+        ax.legend()
 
+        return fig
 
-@app.cell
-def _(loader_test, loader_train, val_evaluator):
-    val_evaluator.run(loader_train)
-    print(f"train MSE: {val_evaluator.state.metrics['loss']:.4f}")
-
-    val_evaluator.run(loader_test)
-    print(
-        f"test MSE for held-out donor: {val_evaluator.state.metrics['loss']:.4f}"
-    )
+    plot_training_curves(history)
 
 
 @app.cell(hide_code=True)
@@ -444,429 +465,534 @@ def _(mo):
 
 
 @app.cell
-def _(ad, device, model, np, test_idx, torch, trainval_idx, x_all):
-    model.eval()
-    with torch.no_grad():
-        h_all, xhat_all = model(x_all.to(device))
-        h_all = h_all.cpu().numpy()
-        xhat_all = xhat_all.cpu().numpy()
+def _(torch):
+    def run_inference(model, x_arr, device):
+        x_arr = torch.as_tensor(x_arr, dtype=torch.float32)
 
-    labels = ad.obs["label"].astype(str).to_numpy()
-    stim_idx = np.where(labels == "stim")[0]
-    ctrl_idx = np.where(labels == "ctrl")[0]
+        model.eval()
+        with torch.no_grad():
+            h, xhat = model(x_arr.to(device))
 
-    idx_train_stim = np.intersect1d(trainval_idx, stim_idx)
-    idx_train_ctrl = np.intersect1d(trainval_idx, ctrl_idx)
-    idx_test_stim = np.intersect1d(test_idx, stim_idx)
-    idx_test_ctrl = np.intersect1d(test_idx, ctrl_idx)
+        h = h.cpu().numpy()
+        xhat = xhat.cpu().numpy()
 
-    h_train_stim = h_all[idx_train_stim]
-    h_train_ctrl = h_all[idx_train_ctrl]
-    h_test_stim = h_all[idx_test_stim]
-    h_test_ctrl = h_all[idx_test_ctrl]
+        return h, xhat
 
-    xhat_train_stim = xhat_all[idx_train_stim]
-    xhat_train_ctrl = xhat_all[idx_train_ctrl]
-    xhat_test_stim = xhat_all[idx_test_stim]
-    xhat_test_ctrl = xhat_all[idx_test_ctrl]
+    return (run_inference,)
+
+
+@app.function
+def split_idx_by_condition(idx, conditions):
+    is_ctrl = conditions[idx] == "ctrl"
+    is_stim = conditions[idx] == "stim"
+
+    idx_ctrl = idx[is_ctrl]
+    idx_stim = idx[is_stim]
+
+    return (idx_ctrl, idx_stim)
+
+
+@app.cell
+def _(conditions, device, model, run_inference, test_idx, trainval_idx, x_arr):
+    # run inference on all data at once
+    h_arr, xhat_arr = run_inference(model=model, x_arr=x_arr, device=device)
+
+    # create idx to subset arrays
+    idx_trainval_ctrl, idx_trainval_stim = split_idx_by_condition(
+        trainval_idx,
+        conditions,
+    )
+
+    idx_test_ctrl, idx_test_stim = split_idx_by_condition(
+        test_idx,
+        conditions,
+    )
+
+    # subset the latent embedding
+    h_trainval_ctrl, h_trainval_stim = (
+        h_arr[idx_trainval_ctrl],
+        h_arr[idx_trainval_stim],
+    )
+
+    h_test_ctrl, h_test_stim = (
+        h_arr[idx_test_ctrl],
+        h_arr[idx_test_stim],
+    )
+
+    # subset the reconstructions
+    xhat_trainval_ctrl, xhat_trainval_stim = (
+        xhat_arr[idx_trainval_ctrl],
+        xhat_arr[idx_trainval_stim],
+    )
+
+    xhat_test_ctrl, xhat_test_stim = (
+        xhat_arr[idx_test_ctrl],
+        xhat_arr[idx_test_stim],
+    )
+
+    print(f"h_arr: {h_arr.shape}\nxhat_arr: {xhat_arr.shape}\n")
 
     print(
         "h (latent vectors encoded from cells)\n"
-        f"train: {len(h_train_stim)} stim, {len(h_train_ctrl)} ctrl\n"
-        f"test: {len(h_test_stim)} stim, {len(h_test_ctrl)} ctrl"
+        f"train: {len(h_trainval_ctrl)} ctrl, {len(h_trainval_stim)} stim\n"
+        f"test: {len(h_test_ctrl)} ctrl, {len(h_test_stim)} stim"
     )
 
     print(
         "\nxhat (cells reconstructed from latent vectors)\n"
-        f"train: {len(xhat_train_stim)} stim, {len(xhat_train_ctrl)} ctrl\n"
-        f"test: {len(xhat_test_stim)} stim, {len(xhat_test_ctrl)} ctrl"
-    )
-
-    # Get the interferon direction from training donors.
-    v = h_train_stim.mean(0) - h_train_ctrl.mean(0)
-
-    # Steer the latent vector of each cell by the average interferon direction.
-    h_train_ctrl_steered = h_train_ctrl + v
-    h_test_ctrl_steered = h_test_ctrl + v
-
-    # Reconstruct cells from steered latent spaces
-    with torch.no_grad():
-        xhat_train_ctrl_steered = (
-            model.dec(torch.tensor(h_train_ctrl_steered, device=device))
-            .cpu()
-            .numpy()
-        )
-        xhat_test_ctrl_steered = (
-            model.dec(torch.tensor(h_test_ctrl_steered, device=device))
-            .cpu()
-            .numpy()
-        )
-
-    print(
-        "\nxhat (control cells reconstructed from steered latent vectors)\n"
-        f"train: {len(xhat_train_ctrl_steered)} ctrl steered\n"
-        f"test: {len(xhat_test_ctrl_steered)} ctrl steered"
+        f"train: {len(xhat_trainval_ctrl)} ctrl, {len(xhat_trainval_stim)} stim \n"
+        f"test:  {len(xhat_test_ctrl)} ctrl, {len(xhat_test_stim)} stim"
     )
     return (
-        h_all,
-        h_test_ctrl_steered,
-        h_train_ctrl_steered,
+        h_arr,
+        h_test_ctrl,
+        h_trainval_ctrl,
+        h_trainval_stim,
         idx_test_ctrl,
         idx_test_stim,
-        idx_train_ctrl,
-        idx_train_stim,
+        idx_trainval_ctrl,
+        idx_trainval_stim,
+        xhat_arr,
         xhat_test_ctrl,
-        xhat_test_ctrl_steered,
         xhat_test_stim,
-        xhat_train_ctrl,
-        xhat_train_ctrl_steered,
-        xhat_train_stim,
     )
 
 
 @app.cell
-def _(pl, sk):
-    def create_analysis_df(
-        cell_types,
-        donors,
-        h_all,
-        h_train_ctrl_steered,
-        h_test_ctrl_steered,
-        idx_train_ctrl,
-        idx_train_stim,
-        idx_test_ctrl,
-        idx_test_stim,
-    ):
+def _(torch):
+    def steer_and_reconstruct(h, direction, alpha, model, device):
 
-        def _create_df(pca_coords, condition, split, cell_types, donors):
-            return pl.DataFrame(
-                {
-                    "pc1": pca_coords[:, 0],
-                    "pc2": pca_coords[:, 1],
-                    "condition": condition,
-                    "split": split,
-                    "cell_type": cell_types,
-                    "donor": donors,
-                }
+        # steer latent emb
+        h_steered = h + (alpha * direction)
+
+        # reconstruct cells from steered latent emb
+        with torch.no_grad():
+            xhat_steered = (
+                model.dec(torch.as_tensor(h_steered, device=device))
+                .cpu()
+                .numpy()
             )
 
-        pca = sk.decomposition.PCA(n_components=2).fit(h_all)
-        p_all = pca.transform(h_all)
+        return h_steered, xhat_steered
 
-        df = pl.concat(
-            [
-                _create_df(
-                    p_all[idx_train_ctrl],
-                    "ctrl",
-                    "train",
-                    cell_types[idx_train_ctrl],
-                    donors[idx_train_ctrl],
-                ),
-                _create_df(
-                    p_all[idx_train_stim],
-                    "stim",
-                    "train",
-                    cell_types[idx_train_stim],
-                    donors[idx_train_stim],
-                ),
-                _create_df(
-                    pca.transform(h_train_ctrl_steered),
-                    "ctrl_steered",
-                    "train",
-                    cell_types[idx_train_ctrl],
-                    donors[idx_train_ctrl],
-                ),
-                _create_df(
-                    p_all[idx_test_ctrl],
-                    "ctrl",
-                    "test",
-                    cell_types[idx_test_ctrl],
-                    donors[idx_test_ctrl],
-                ),
-                _create_df(
-                    p_all[idx_test_stim],
-                    "stim",
-                    "test",
-                    cell_types[idx_test_stim],
-                    donors[idx_test_stim],
-                ),
-                _create_df(
-                    pca.transform(h_test_ctrl_steered),
-                    "ctrl_steered",
-                    "test",
-                    cell_types[idx_test_ctrl],
-                    donors[idx_test_ctrl],
-                ),
-            ]
-        )
-
-        return df
-
-    return (create_analysis_df,)
+    return (steer_and_reconstruct,)
 
 
 @app.cell
 def _(
-    CELL_TYPES,
-    DONORS,
-    create_analysis_df,
-    h_all,
-    h_test_ctrl_steered,
-    h_train_ctrl_steered,
-    idx_test_ctrl,
-    idx_test_stim,
-    idx_train_ctrl,
-    idx_train_stim,
+    device,
+    h_test_ctrl,
+    h_trainval_ctrl,
+    h_trainval_stim,
+    model,
+    steer_and_reconstruct,
 ):
-    df_pca = create_analysis_df(
-        cell_types=CELL_TYPES,
-        donors=DONORS,
-        h_all=h_all,
-        h_train_ctrl_steered=h_train_ctrl_steered,
-        h_test_ctrl_steered=h_test_ctrl_steered,
-        idx_train_ctrl=idx_train_ctrl,
-        idx_train_stim=idx_train_stim,
-        idx_test_ctrl=idx_test_ctrl,
-        idx_test_stim=idx_test_stim,
+    ifn_direction = h_trainval_stim.mean(0) - h_trainval_ctrl.mean(0)
+
+    h_trainval_ctrl_steered, xhat_trainval_ctrl_steered = (
+        steer_and_reconstruct(
+            h_trainval_ctrl,
+            ifn_direction,
+            alpha=1.0,
+            model=model,
+            device=device,
+        )
     )
-    return (df_pca,)
+    h_test_ctrl_steered, xhat_test_ctrl_steered = steer_and_reconstruct(
+        h_test_ctrl,
+        ifn_direction,
+        alpha=1.0,
+        model=model,
+        device=device,
+    )
+
+    print(
+        "xhat (control cells reconstructed from steered latent vectors)\n"
+        f"train: {len(xhat_trainval_ctrl_steered)} ctrl steered\n"
+        f"test: {len(xhat_test_ctrl_steered)} ctrl steered"
+    )
+    return (
+        h_test_ctrl_steered,
+        h_trainval_ctrl_steered,
+        xhat_test_ctrl_steered,
+        xhat_trainval_ctrl_steered,
+    )
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     ### Control cells after steering with interferon
+
+    PCA after steering and plot with various hues
     """)
 
 
-@app.cell(expand_output=True)
-def _(df_pca, pl, plt, sns):
-    def _():
-        df = df_pca
+@app.cell
+def _(pl, sk):
+    def create_pca_df(h_arr, h_steered, split_idx, cell_types, donors):
 
-        fig, axes = plt.subplots(
-            2,
-            3,
-            figsize=(15, 10),
-            sharex=True,
-            sharey=True,
-            layout="constrained",
-        )
+        pca = sk.decomposition.PCA(n_components=2).fit(h_arr)
 
-        col_titles = ["Condition", "Cell Type", "Donor"]
-        row_titles = ["Train", "Test"]
-        bold = dict(xycoords="axes fraction", fontsize=14, fontweight="bold")
+        frames = []
+        for (split, condition), i in split_idx.items():
+            groups = [(condition, h_arr[i])]
 
-        for ax, title in zip(axes[0], col_titles):
-            ax.annotate(
-                title, xy=(0.5, 1.15), ha="center", va="bottom", **bold
-            )
+            if condition == "ctrl":
+                groups.append(("ctrl_steered", h_steered[split]))
 
-        for ax, title in zip(axes[:, 0], row_titles):
-            ax.annotate(
-                title,
-                xy=(-0.3, 0.5),
-                ha="left",
-                va="center",
-                **bold,
-            )
-
-        ## === figures
-        hue_orders = {
-            col: sorted(df[col].unique().to_list())
-            for col in ["condition", "cell_type", "donor"]
-        }
-        palettes = {
-            col: dict(zip(order, sns.color_palette("tab10", len(order))))
-            for col, order in hue_orders.items()
-        }
-
-        for row, split in enumerate(["train", "test"]):
-            df_split = df.filter(pl.col("split") == split).to_pandas()
-            for col, hue in enumerate(["condition", "cell_type", "donor"]):
-                hue_present = [
-                    lvl for lvl in hue_orders[hue] if lvl in set(df_split[hue])
-                ]
-                sns.scatterplot(
-                    data=df_split,
-                    x="pc1",
-                    y="pc2",
-                    hue=hue,
-                    hue_order=hue_present,
-                    palette=palettes[hue],
-                    s=3,
-                    alpha=0.5,
-                    linewidth=0,
-                    ax=axes[row, col],
+            for cond, h in groups:
+                p = pca.transform(h)
+                frames.append(
+                    pl.DataFrame(
+                        {
+                            "pc1": p[:, 0],
+                            "pc2": p[:, 1],
+                            "condition": cond,
+                            "split": split,
+                            "cell_type": cell_types[i],
+                            "donor": donors[i],
+                        }
+                    )
                 )
-        # ==
 
-        for ax in axes.flat:
-            ax.legend(
-                markerscale=5,
-                ncol=3,
-                prop={"size": 8, "weight": "bold"},
-                loc="lower center",
-                bbox_to_anchor=(0.5, 0.99),
-                frameon=False,
-            )
+        return pl.concat(frames)
 
-        fig.suptitle("Latent Space Steering", fontsize=16, x=0.54)
-
-        return fig
-
-    _()
+    return (create_pca_df,)
 
 
-@app.cell(expand_output=True)
-def _(df_pca, pl, plt, sns):
-    def _():
-        df = df_pca
-        df = df.filter(pl.col("split") == "test")
+@app.cell
+def _(
+    cell_types,
+    create_pca_df,
+    donors,
+    h_arr,
+    h_test_ctrl_steered,
+    h_trainval_ctrl_steered,
+    idx_test_ctrl,
+    idx_test_stim,
+    idx_trainval_ctrl,
+    idx_trainval_stim,
+):
+    df_pca = create_pca_df(
+        h_arr=h_arr,
+        h_steered={
+            "train": h_trainval_ctrl_steered,
+            "test": h_test_ctrl_steered,
+        },
+        split_idx={
+            ("train", "ctrl"): idx_trainval_ctrl,
+            ("train", "stim"): idx_trainval_stim,
+            ("test", "ctrl"): idx_test_ctrl,
+            ("test", "stim"): idx_test_stim,
+        },
+        cell_types=cell_types,
+        donors=donors,
+    )
 
-        cell_types = sorted(df["cell_type"].unique().to_list())
-        conditions = ["ctrl", "ctrl_steered", "stim"]
+    df_pca
+    return (df_pca,)
 
-        fig, axes = plt.subplots(
-            2,
-            4,
-            figsize=(14, 8),
-            sharex=True,
-            sharey=True,
-            layout="constrained",
+
+@app.cell
+def _(np, pl, plt, sns):
+    def plot_steering_pca(df, split):
+
+        n_cols = 4
+
+        df = df.filter(pl.col("split") == split)
+        pdf = df.to_pandas()
+
+        conditions_unique = ["ctrl", "ctrl_steered", "stim"]
+        donors_unique = sorted(df["donor"].unique().to_list())
+        cell_types_unique = sorted(df["cell_type"].unique().to_list())
+
+        n_rows_celltypes = int(np.ceil(len(cell_types_unique) / n_cols))
+
+        fig = plt.figure(
+            figsize=(4 * n_cols, 3 * (n_rows_celltypes + 1.3)),
+            constrained_layout=True,
         )
-        for ax, ct in zip(axes.flat, cell_types):
-            # all cells in light grey as context
-            ax.scatter(df["pc1"], df["pc2"], s=1, c="lightgrey")
 
-            # colour only a specific cell type
-            d = df.filter(pl.col("cell_type") == ct)
+        subfigs = fig.subfigures(
+            2, 1, height_ratios=[1.3, n_rows_celltypes], squeeze=False
+        )
+        top, bottom = subfigs[:, 0]
+
+        # top: all cells by condition and by donor
+        ax_top = top.subplots(1, 2, sharex=True, sharey=True, squeeze=False)[0]
+
+        for ax, hue, order in [
+            (ax_top[0], "condition", conditions_unique),
+            (ax_top[1], "donor", donors_unique),
+        ]:
             sns.scatterplot(
-                d.to_pandas(),
+                pdf,
                 x="pc1",
                 y="pc2",
-                hue="condition",
-                hue_order=conditions,
+                hue=hue,
+                hue_order=order,
                 s=4,
-                alpha=0.7,
+                alpha=0.5,
                 linewidth=0,
                 ax=ax,
             )
-            ax.set(title=ct)
+            ax.set(title=f"By {hue}")
             ax.legend(markerscale=5)
 
-        fig.suptitle(
-            "Latent Space Steering on Test Donor by Cell Type",
-            fontsize=16,
+        # bottom: one panel per cell type
+        ax_ct = bottom.subplots(
+            n_rows_celltypes, n_cols, sharex=True, sharey=True, squeeze=False
         )
+
+        for ax, ct in zip(ax_ct.flat, cell_types_unique):
+            ax.scatter(pdf["pc1"], pdf["pc2"], s=1, c="lightgrey")
+
+            sns.scatterplot(
+                df.filter(pl.col("cell_type") == ct).to_pandas(),
+                x="pc1",
+                y="pc2",
+                hue="condition",
+                hue_order=conditions_unique,
+                s=5,
+                alpha=0.7,
+                linewidth=0,
+                ax=ax,
+                legend=False,
+            )
+            ax.set(title=ct)
+
+        top.suptitle(f"All cells (donors: {', '.join(donors_unique)})", fontsize=14)
+
+        # one shared legend for the bottom section
+        handles, labels = ax_top[0].get_legend_handles_labels()
+        bottom.legend(
+            handles,
+            labels,
+            loc="outside upper center",
+            ncol=len(labels),
+            markerscale=5,
+            frameon=False,
+            title="By cell type (grey = all cells, colours = condition)",
+            title_fontsize=14,
+        )
+
+        fig.suptitle(
+            f"Latent Space Steering - {split.title()} Split", fontsize=16
+        )
+
         return fig
 
-    _()
+    return (plot_steering_pca,)
+
+
+@app.cell(expand_output=True)
+def _(df_pca, plot_steering_pca):
+    plot_steering_pca(df_pca, "train")
+
+
+@app.cell(expand_output=True)
+def _(df_pca, plot_steering_pca):
+    plot_steering_pca(df_pca, "test")
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### Pathway activity before and after steering
+    ### Pathway score before and after steering
     """)
 
 
 @app.cell
-def _(
-    CELL_TYPES,
-    GENE_NAMES,
-    idx_test_ctrl,
-    idx_test_stim,
-    idx_train_ctrl,
-    idx_train_stim,
-    np,
-    pl,
-    plt,
-    sns,
-    xhat_test_ctrl,
-    xhat_test_ctrl_steered,
-    xhat_test_stim,
-    xhat_train_ctrl,
-    xhat_train_ctrl_steered,
-    xhat_train_stim,
-):
-    def plot_pathway_score(genes_pathway: list, title: str):
+def _(np, pl, plt, sns):
+    def create_pathway_score_df(
+        xhat_arr,
+        xhat_steered,
+        split_idx,
+        pathway,
+        gene_names,
+        cell_types,
+    ):
+        idx_genes = np.where(np.isin(gene_names, pathway))[0]
 
-        idx_genes = np.where(np.isin(GENE_NAMES, genes_pathway))[0]
-        score = lambda x: x[:, idx_genes].mean(axis=1)
+        frames = []
+        for (split, condition), i in split_idx.items():
+            groups = [(condition, xhat_arr[i])]
 
-        def _make_df(xhat, condition, split, idx):
-            return pl.DataFrame(
-                {
-                    "cell_type": CELL_TYPES[idx],
-                    "condition": condition,
-                    "split": split,
-                    "score": score(xhat),
-                }
-            )
+            if condition == "ctrl":
+                groups.append(("ctrl_steered", xhat_steered[split]))
 
-        df = pl.concat(
-            [
-                _make_df(xhat_train_ctrl, "ctrl", "train", idx_train_ctrl),
-                _make_df(
-                    xhat_train_ctrl_steered,
-                    "ctrl_steered",
-                    "train",
-                    idx_train_ctrl,
-                ),
-                _make_df(xhat_train_stim, "stim", "train", idx_train_stim),
-                _make_df(xhat_test_ctrl, "ctrl", "test", idx_test_ctrl),
-                _make_df(
-                    xhat_test_ctrl_steered,
-                    "ctrl_steered",
-                    "test",
-                    idx_test_ctrl,
-                ),
-                _make_df(xhat_test_stim, "stim", "test", idx_test_stim),
-            ]
-        )
+            for cond, xhat in groups:
+                frames.append(
+                    pl.DataFrame(
+                        {
+                            "cell_type": cell_types[i],
+                            "condition": cond,
+                            "split": split,
+                            "score": xhat[:, idx_genes].mean(axis=1),
+                        }
+                    )
+                )
 
-        order_ct = sorted(df["cell_type"].unique().to_list())
+        return pl.concat(frames), len(idx_genes)
+
+    def plot_pathway_score(df, title, n_genes, splits=("train", "test")):
+        conditions_unique = ["ctrl", "ctrl_steered", "stim"]
+        cell_types_unique = sorted(df["cell_type"].unique().to_list())
+
         fig, axes = plt.subplots(
-            2,
+            len(splits),
             1,
-            figsize=(15, 8),
+            figsize=(15, 2 * len(splits)),
             sharex=True,
             sharey=True,
             layout="constrained",
+            squeeze=False,
         )
-        for ax, split in zip(axes, ["train", "test"]):
+
+        for ax, split in zip(axes[:, 0], splits):
             sns.violinplot(
                 df.filter(pl.col("split") == split).to_pandas(),
                 x="cell_type",
                 y="score",
                 hue="condition",
-                order=order_ct,
-                hue_order=["ctrl", "ctrl_steered", "stim"],
+                order=cell_types_unique,
+                hue_order=conditions_unique,
                 cut=0,
                 inner="quartile",
                 ax=ax,
-            ).set(title=f"{split.capitalize()} Set", ylabel="score")
-        fig.suptitle(f"{title} ({len(idx_genes)} genes)", fontsize=16)
+            ).set(title=f"{split.title()} Split", ylabel="score", xlabel="")
+
+        fig.suptitle(f"{title} ({n_genes} genes)", fontsize=16)
+
         return fig
 
-    return (plot_pathway_score,)
+    return create_pathway_score_df, plot_pathway_score
 
 
 @app.cell
-def _(HALLMARK, plot_pathway_score):
-    plot_pathway_score(
-        genes_pathway=HALLMARK["Interferon Gamma Response"],
-        title="Interferon Gamma Response",
+def _(
+    cell_types,
+    create_pathway_score_df,
+    gene_names,
+    idx_test_ctrl,
+    idx_test_stim,
+    idx_trainval_ctrl,
+    idx_trainval_stim,
+    pathways_hallmark,
+    xhat_arr,
+    xhat_test_ctrl_steered,
+    xhat_trainval_ctrl_steered,
+):
+    df_ifng, n = create_pathway_score_df(
+        xhat_arr=xhat_arr,
+        xhat_steered={
+            "train": xhat_trainval_ctrl_steered,
+            "test": xhat_test_ctrl_steered,
+        },
+        split_idx={
+            ("train", "ctrl"): idx_trainval_ctrl,
+            ("train", "stim"): idx_trainval_stim,
+            ("test", "ctrl"): idx_test_ctrl,
+            ("test", "stim"): idx_test_stim,
+        },
+        pathway=pathways_hallmark["Interferon Alpha Response"],
+        gene_names=gene_names,
+        cell_types=cell_types,
     )
+    return df_ifng, n
 
 
 @app.cell
-def _(HALLMARK, plot_pathway_score):
-    plot_pathway_score(
-        genes_pathway=HALLMARK["Oxidative Phosphorylation"],
-        title="Oxidative Phosphorylation",
-    )
+def _(df_ifng, n, plot_pathway_score):
+    plot_pathway_score(df_ifng, "Interferon Gamma Response", n)
+
+
+@app.cell
+def _(df_ifng, n, plot_pathway_score):
+    plot_pathway_score(df_ifng, "Interferon Alpha Response", n)
+
+
+@app.cell
+def _():
+    # def plot_pathway_score(genes_pathway: list, title: str):
+
+    #     idx_genes = np.where(np.isin(gene_names, genes_pathway))[0]
+    #     score = lambda x: x[:, idx_genes].mean(axis=1)
+
+    #     def _make_df(xhat, condition, split, idx):
+    #         return pl.DataFrame(
+    #             {
+    #                 "cell_type": cell_types[idx],
+    #                 "condition": condition,
+    #                 "split": split,
+    #                 "score": score(xhat),
+    #             }
+    #         )
+
+    #     df = pl.concat(
+    #         [
+    #             _make_df(xhat_train_ctrl, "ctrl", "train", idx_train_ctrl),
+    #             _make_df(
+    #                 xhat_train_ctrl_steered,
+    #                 "ctrl_steered",
+    #                 "train",
+    #                 idx_train_ctrl,
+    #             ),
+    #             _make_df(xhat_train_stim, "stim", "train", idx_train_stim),
+    #             _make_df(xhat_test_ctrl, "ctrl", "test", idx_test_ctrl),
+    #             _make_df(
+    #                 xhat_test_ctrl_steered,
+    #                 "ctrl_steered",
+    #                 "test",
+    #                 idx_test_ctrl,
+    #             ),
+    #             _make_df(xhat_test_stim, "stim", "test", idx_test_stim),
+    #         ]
+    #     )
+
+    #     order_ct = sorted(df["cell_type"].unique().to_list())
+    #     fig, axes = plt.subplots(
+    #         2,
+    #         1,
+    #         figsize=(15, 8),
+    #         sharex=True,
+    #         sharey=True,
+    #         layout="constrained",
+    #     )
+    #     for ax, split in zip(axes, ["train", "test"]):
+    #         sns.violinplot(
+    #             df.filter(pl.col("split") == split).to_pandas(),
+    #             x="cell_type",
+    #             y="score",
+    #             hue="condition",
+    #             order=order_ct,
+    #             hue_order=["ctrl", "ctrl_steered", "stim"],
+    #             cut=0,
+    #             inner="quartile",
+    #             ax=ax,
+    #         ).set(title=f"{split.capitalize()} Set", ylabel="score")
+    #     fig.suptitle(f"{title} ({len(idx_genes)} genes)", fontsize=16)
+    #     return fig
+    return
+
+
+@app.cell
+def _():
+    # plot_pathway_score(
+    #     genes_pathway=pathway_ifn_alpha,
+    #     title="Interferon Gamma Response",
+    # )
+    return
+
+
+@app.cell
+def _():
+    # plot_pathway_score(
+    #     genes_pathway=HALLMARK["Oxidative Phosphorylation"],
+    #     title="Oxidative Phosphorylation",
+    # )
+    return
 
 
 @app.cell
