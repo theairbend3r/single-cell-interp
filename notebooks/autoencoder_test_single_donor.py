@@ -18,10 +18,12 @@ def _():
     import marimo as mo
 
     import itertools
+    from typing import Literal
 
     import gseapy
     import pertpy.data
     import scanpy as sc
+    from anndata.acc import A
 
     import numpy as np
     import sklearn as sk
@@ -45,6 +47,7 @@ def _():
 
     sns.set_style("darkgrid")
     return (
+        A,
         DataLoader,
         EarlyStopping,
         Engine,
@@ -74,32 +77,26 @@ def _(mo):
 
 
 @app.cell
-def _(pertpy):
-    adata = pertpy.data.kang_2018()
-    adata.var_names_make_unique()
-    return (adata,)
+def _(pertpy, sc):
+    def load_data(name: str) -> sc.AnnData:
+        match name:
+            case "kang2018":
+                adata = pertpy.data.kang_2018()
+                adata.var_names_make_unique()
+
+                return adata
+            case _:
+                raise ValueError("Dataset not supported.")
+
+    return (load_data,)
 
 
 @app.cell
-def _(adata, pl):
-    df_obs = pl.from_pandas(adata.obs.reset_index())
-    df_obs.head()
-
-
-@app.cell
-def _(gseapy):
-    HALLMARK = gseapy.get_library("MSigDB_Hallmark_2020", organism="Human")
-    GENES_ISG = HALLMARK["Interferon Alpha Response"]
-    GENES_ISG
-    return GENES_ISG, HALLMARK
-
-
-@app.cell
-def _():
-    # msigdb = gseapy.Msigdb().get_gmt(category="c2.all", dbver="2023.2.Hs")
-    # genes_HKP = msigdb["HSIAO_HOUSEKEEPING_GENES"]
-    # genes_HKP
-    return
+def _(gseapy, load_data):
+    adata = load_data("kang2018")
+    hallmark = gseapy.get_library("MSigDB_Hallmark_2020", organism="Human")
+    pathway_ifn_alpha = hallmark["Interferon Alpha Response"]
+    return adata, pathway_ifn_alpha
 
 
 @app.cell(hide_code=True)
@@ -110,23 +107,52 @@ def _(mo):
 
 
 @app.cell
-def _(GENES_ISG, adata, sc):
-    ad = adata.copy()
-    ad.layers["counts"] = ad.X.copy()
-    sc.pp.filter_genes(ad, min_cells=10)
-    sc.pp.normalize_total(ad, target_sum=1e4)
-    sc.pp.log1p(ad)
-    sc.pp.highly_variable_genes(ad, n_top_genes=2000, batch_key="replicate")
+def _(A, np, sc):
+    def preprocess(
+        adata: sc.AnnData,
+        min_cells: int = 10,
+        target_sum: float = 1e4,
+        n_top_genes: int = 2000,
+        batch_key: str = "replicate",
+        extra_genes: list[str] | None = None,
+    ) -> tuple[sc.AnnData, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        ad = adata.copy()
+        sc.pp.filter_genes(ad, min_cells=min_cells)
+        sc.pp.normalize_total(ad, target_sum=target_sum)
+        sc.pp.log1p(ad)
+        sc.pp.highly_variable_genes(
+            ad, n_top_genes=n_top_genes, batch=A.obs[batch_key]
+        )
 
-    gene_mask = ad.var["highly_variable"] | ad.var_names.isin(GENES_ISG)
-    ad = ad[:, gene_mask].copy()
+        gene_mask = ad.var["highly_variable"]
+        if extra_genes is not None:
+            gene_mask = gene_mask | ad.var_names.isin(extra_genes)
 
-    GENE_NAMES = ad.var_names.to_numpy()
-    CELL_TYPES = adata.obs["cell_type"].astype(str).to_numpy()
-    DONORS = adata.obs["replicate"].astype(str).to_numpy()
+        ad = ad[:, gene_mask].copy()
 
-    print(ad.shape)
-    return CELL_TYPES, DONORS, GENE_NAMES, ad
+        gene_names = ad.var_names.to_numpy()
+        cell_types = ad.obs["cell_type"].astype(str).to_numpy()
+        donors = ad.obs[batch_key].astype(str).to_numpy()
+        conditions = ad.obs["label"].astype(str).to_numpy()
+
+        return ad, gene_names, cell_types, donors, conditions
+
+    return (preprocess,)
+
+
+@app.cell
+def _(adata, pathway_ifn_alpha, preprocess):
+    ad, gene_names, cell_types, donors, conditions = preprocess(
+        adata=adata,
+        min_cells=10,
+        target_sum=1e4,
+        n_top_genes=2000,
+        batch_key="replicate",
+        extra_genes=pathway_ifn_alpha,
+    )
+    print(f"(cells, genes) = {ad.shape}")
+    print(gene_names.shape, cell_types.shape, donors.shape, conditions.shape)
+    return ad, donors
 
 
 @app.cell(hide_code=True)
@@ -137,22 +163,83 @@ def _(mo):
 
 
 @app.cell
-def _(ad, itertools):
-    def make_traintest_replicates(replicates, n_test=1):
-        reps = sorted(replicates)
-        return [
-            {"test": list(test), "train": [r for r in reps if r not in test]}
-            for test in itertools.combinations(reps, n_test)
+def _(donors, itertools, np):
+    def traintest_split_leaveonedonorout(donors, n_test=1):
+        donors_unique = sorted(np.unique(donors).tolist())
+        folds = [
+            {
+                "test": list(test),
+                "train": [r for r in donors_unique if r not in test],
+            }
+            for test in itertools.combinations(donors_unique, n_test)
         ]
 
-    folds = make_traintest_replicates(
-        replicates=ad.obs["replicate"].unique().tolist(), n_test=1
-    )
-    train_replicates = folds[0]["train"]
-    test_replicates = folds[0]["test"]
+        return folds
 
-    train_replicates, test_replicates
-    return test_replicates, train_replicates
+    folds = traintest_split_leaveonedonorout(donors=donors, n_test=1)
+    print(f"Number of folds = {len(folds)}")
+
+    fold_id = 0
+    print(f"\nFold {fold_id} has the following.")
+    train_donors = folds[fold_id]["train"]
+    test_donors = folds[fold_id]["test"]
+    print(f"train: {train_donors}")
+    print(f"test: {test_donors}")
+
+
+@app.cell
+def _(DataLoader, TensorDataset, np, sk):
+    def create_dataloaders(
+        x_all,
+        donors,
+        train_donors,
+        test_donors,
+        conditions,
+        val_size,
+        batch_size,
+        seed,
+    ):
+        trainval_idx = np.where(np.isin(donors, train_donors))[0]
+        test_idx = np.where(np.isin(donors, test_donors))[0]
+
+        strata = np.char.add(
+            np.char.add(donors.astype(str), "_"), conditions.astype(str)
+        )
+
+        train_idx, val_idx = sk.model_selection.train_test_split(
+            trainval_idx,
+            test_size=val_size,
+            random_state=seed,
+            stratify=strata[trainval_idx],
+        )
+
+        loaders = {
+            "train": DataLoader(
+                TensorDataset(x_all[train_idx]),
+                batch_size=batch_size,
+                shuffle=True,
+            ),
+            "val": DataLoader(
+                TensorDataset(x_all[val_idx]),
+                batch_size=batch_size,
+                shuffle=False,
+            ),
+            "test": DataLoader(
+                TensorDataset(x_all[test_idx]),
+                batch_size=batch_size,
+                shuffle=False,
+            ),
+        }
+
+        idx = {
+            "trainval": trainval_idx,
+            "train": train_idx,
+            "val": val_idx,
+            "test": test_idx,
+        }
+        return loaders, idx
+
+    return
 
 
 @app.cell
@@ -162,38 +249,41 @@ def _(
     ad,
     np,
     sk,
+    test_idx,
     test_replicates,
     torch,
+    train_idx,
     train_replicates,
+    val_idx,
 ):
-    replicates = ad.obs["replicate"].astype(str).to_numpy()
-    trainval_idx = np.where(np.isin(replicates, train_replicates))[0]
-    test_idx = np.where(np.isin(replicates, test_replicates))[0]
+    def create_dataloaders(donors, train_donors, test_donors):
+        trainval_idx = np.where(np.isin(donors, train_donors))[0]
+        test_idx = np.where(np.isin(donors, test_donors))[0]
 
-    strata = (
-        ad.obs["replicate"].astype(str) + "_" + ad.obs["label"].astype(str)
-    ).to_numpy()
-    train_idx, val_idx = sk.model_selection.train_test_split(
-        trainval_idx,
-        test_size=0.1,
-        random_state=99,
-        stratify=strata[trainval_idx],
-    )
+        strata = (
+            ad.obs["replicate"].astype(str) + "_" + ad.obs["label"].astype(str)
+        ).to_numpy()
+        train_idx, val_idx = sk.model_selection.train_test_split(
+            trainval_idx,
+            test_size=0.1,
+            random_state=99,
+            stratify=strata[trainval_idx],
+        )
 
-    x_all = torch.tensor(ad.X.toarray(), dtype=torch.float32)
-    x_train = x_all[train_idx]
-    x_val = x_all[val_idx]
-    x_test = x_all[test_idx]
+        x_all = torch.tensor(ad.X.toarray(), dtype=torch.float32)
+        x_train = x_all[train_idx]
+        x_val = x_all[val_idx]
+        x_test = x_all[test_idx]
 
-    loader_train = DataLoader(
-        TensorDataset(x_train), batch_size=1024, shuffle=True
-    )
-    loader_val = DataLoader(
-        TensorDataset(x_val), batch_size=1024, shuffle=False
-    )
-    loader_test = DataLoader(
-        TensorDataset(x_test), batch_size=1024, shuffle=False
-    )
+        loader_train = DataLoader(
+            TensorDataset(x_train), batch_size=1024, shuffle=True
+        )
+        loader_val = DataLoader(
+            TensorDataset(x_val), batch_size=1024, shuffle=False
+        )
+        loader_test = DataLoader(
+            TensorDataset(x_test), batch_size=1024, shuffle=False
+        )
 
     print(
         f"train: {len(train_idx)} cells | val: {len(val_idx)} cells | test: {len(test_idx)} cells"
@@ -201,15 +291,6 @@ def _(
 
     print(
         f"train/val donors: {sorted(train_replicates)}\ntest donors: {sorted(test_replicates)}"
-    )
-    return (
-        loader_test,
-        loader_train,
-        loader_val,
-        test_idx,
-        trainval_idx,
-        x_all,
-        x_train,
     )
 
 
