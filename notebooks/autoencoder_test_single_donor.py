@@ -46,32 +46,14 @@ def _():
         create_supervised_evaluator,
     )
 
+    import single_cell_interp as sci
+
     sns.set_style("darkgrid")
 
     SEED = 99
 
     manual_seed(SEED)
-    return (
-        A,
-        DataLoader,
-        EarlyStopping,
-        Engine,
-        Events,
-        Loss,
-        TensorDataset,
-        gseapy,
-        itertools,
-        mo,
-        nn,
-        np,
-        pertpy,
-        pl,
-        plt,
-        sc,
-        sk,
-        sns,
-        torch,
-    )
+    return gseapy, mo, nn, np, pl, plt, sci, sk, sns, torch
 
 
 @app.cell(hide_code=True)
@@ -82,23 +64,8 @@ def _(mo):
 
 
 @app.cell
-def _(pertpy, sc):
-    def load_data(name: str) -> sc.AnnData:
-        match name:
-            case "kang2018":
-                adata = pertpy.data.kang_2018()
-                adata.var_names_make_unique()
-
-                return adata
-            case _:
-                raise ValueError("Dataset not supported.")
-
-    return (load_data,)
-
-
-@app.cell
-def _(gseapy, load_data):
-    adata = load_data("kang2018")
+def _(gseapy, sci):
+    adata = sci.data.load_data("kang2018")
     pathways_hallmark = gseapy.get_library(
         "MSigDB_Hallmark_2020", organism="Human"
     )
@@ -113,41 +80,8 @@ def _(mo):
 
 
 @app.cell
-def _(A, np, sc):
-    def preprocess(
-        adata: sc.AnnData,
-        min_cells: int,
-        target_sum: float,
-        n_top_genes: int,
-        batch_key: str,
-        extra_genes: list[str] | None,
-    ) -> tuple[sc.AnnData, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        ad = adata.copy()
-        sc.pp.filter_genes(ad, min_cells=min_cells)
-        sc.pp.normalize_total(ad, target_sum=target_sum)
-        sc.pp.log1p(ad)
-        sc.pp.highly_variable_genes(ad, n_top_genes=n_top_genes, batch=A.obs[batch_key])
-
-        gene_mask = ad.var["highly_variable"]
-        if extra_genes is not None:
-            gene_mask = gene_mask | ad.var_names.isin(extra_genes)
-
-        ad = ad[:, gene_mask].copy()
-
-        x_arr = ad.X.toarray()
-        gene_names = ad.var_names.to_numpy()
-        cell_types = ad.obs["cell_type"].astype(str).to_numpy()
-        donors = ad.obs[batch_key].astype(str).to_numpy()
-        conditions = ad.obs["label"].astype(str).to_numpy()
-
-        return ad, x_arr, gene_names, cell_types, donors, conditions
-
-    return (preprocess,)
-
-
-@app.cell
-def _(adata, pathways_hallmark, preprocess):
-    ad, x_arr, gene_names, cell_types, donors, conditions = preprocess(
+def _(adata, pathways_hallmark, sci):
+    ad, x_arr, gene_names, cell_types, donors, conditions = sci.process.preprocess(
         adata=adata,
         min_cells=10,
         target_sum=1e4,
@@ -173,20 +107,8 @@ def _(mo):
 
 
 @app.cell
-def _(donors, itertools, np):
-    def traintest_split_leaveonedonorout(donors, n_test=1):
-        donors_unique = sorted(np.unique(donors).tolist())
-        folds = [
-            {
-                "test": list(test),
-                "train": [r for r in donors_unique if r not in test],
-            }
-            for test in itertools.combinations(donors_unique, n_test)
-        ]
-
-        return folds
-
-    folds = traintest_split_leaveonedonorout(donors=donors, n_test=1)
+def _(donors, sci):
+    folds = sci.process.traintest_split_leaveonedonorout(donors=donors, n_test=1)
 
     fold_id = 0
     train_donors = folds[fold_id]["train"]
@@ -200,68 +122,7 @@ def _(donors, itertools, np):
 
 
 @app.cell
-def _(DataLoader, TensorDataset, np, sk, torch):
-    def create_autonencoder_dataloader(
-        x_arr,
-        donors,
-        train_donors,
-        test_donors,
-        conditions,
-        val_size,
-        batch_size,
-        seed,
-    ):
-        trainval_idx = np.where(np.isin(donors, train_donors))[0]
-        test_idx = np.where(np.isin(donors, test_donors))[0]
-
-        strata = np.char.add(
-            np.char.add(donors.astype(str), "_"), conditions.astype(str)
-        )
-
-        train_idx, val_idx = sk.model_selection.train_test_split(
-            trainval_idx,
-            test_size=val_size,
-            random_state=seed,
-            stratify=strata[trainval_idx],
-        )
-
-        x_all = torch.tensor(x_arr, dtype=torch.float32)
-        x_train = x_all[train_idx]
-        x_val = x_all[val_idx]
-        x_test = x_all[test_idx]
-
-        train_loader = DataLoader(
-            TensorDataset(x_train), batch_size=batch_size, shuffle=True
-        )
-        val_loader = DataLoader(
-            TensorDataset(x_val), batch_size=batch_size, shuffle=False
-        )
-        test_loader = DataLoader(
-            TensorDataset(x_test), batch_size=batch_size, shuffle=False
-        )
-
-        return (
-            train_loader,
-            val_loader,
-            test_loader,
-            trainval_idx,
-            train_idx,
-            val_idx,
-            test_idx,
-        )
-
-    return (create_autonencoder_dataloader,)
-
-
-@app.cell
-def _(
-    conditions,
-    create_autonencoder_dataloader,
-    donors,
-    test_donors,
-    train_donors,
-    x_arr,
-):
+def _(conditions, donors, sci, test_donors, train_donors, x_arr):
     (
         train_loader,
         val_loader,
@@ -270,7 +131,7 @@ def _(
         train_idx,
         val_idx,
         test_idx,
-    ) = create_autonencoder_dataloader(
+    ) = sci.process.create_autonencoder_dataloader(
         x_arr=x_arr,
         donors=donors,
         train_donors=train_donors,
@@ -299,117 +160,7 @@ def _(test_idx, train_idx, val_idx):
 
 
 @app.cell
-def _(nn):
-    class AutoEncoder(nn.Module):
-        def __init__(self, n_genes, n_hidden_1, n_hidden_2, n_latent):
-            super().__init__()
-            self.enc = nn.Sequential(
-                nn.Linear(n_genes, n_hidden_1),
-                nn.ReLU(),
-                nn.Linear(n_hidden_1, n_hidden_2),
-                nn.ReLU(),
-                nn.Linear(n_hidden_2, n_latent),
-            )
-            self.dec = nn.Sequential(
-                nn.Linear(n_latent, n_hidden_2),
-                nn.ReLU(),
-                nn.Linear(n_hidden_2, n_hidden_1),
-                nn.ReLU(),
-                nn.Linear(n_hidden_1, n_genes),
-            )
-
-        def forward(self, x):
-            h = self.enc(x)
-            xhat = self.dec(h)
-            return h, xhat
-
-    return (AutoEncoder,)
-
-
-@app.cell
-def _(EarlyStopping, Engine, Events, Loss, test_loader, torch):
-    def run_training(
-        model,
-        optimiser,
-        criterion,
-        train_loader,
-        val_loader,
-        device,
-        epochs,
-    ):
-        def train_step(engine, batch):
-            model.train()
-            x = batch[0].to(device)
-            optimiser.zero_grad()
-            _, x_hat = model(x)
-            loss = criterion(x_hat, x)
-            loss.backward()
-            optimiser.step()
-            return loss.item()
-
-        def eval_step(engine, batch):
-            model.eval()
-            with torch.no_grad():
-                x = batch[0].to(device)
-                _, x_hat = model(x)
-                return x_hat, x
-
-        def score_function(engine):
-            return -engine.state.metrics["loss"]
-
-        trainer = Engine(train_step)
-        train_evaluator = Engine(eval_step)
-        val_evaluator = Engine(eval_step)
-
-        Loss(criterion).attach(train_evaluator, "loss")
-        Loss(criterion).attach(val_evaluator, "loss")
-
-        history = []
-
-        early_stop = EarlyStopping(
-            patience=20, score_function=score_function, trainer=trainer
-        )
-
-        val_evaluator.add_event_handler(Events.COMPLETED, early_stop)
-
-        @trainer.on(Events.EPOCH_COMPLETED)
-        def log_results(engine):
-            train_evaluator.run(train_loader)
-            val_evaluator.run(val_loader)
-            tr = train_evaluator.state.metrics["loss"]
-            va = val_evaluator.state.metrics["loss"]
-            history.append(
-                {"epoch": engine.state.epoch, "train": tr, "val": va}
-            )
-
-            if engine.state.epoch % 10 == 0:
-                print(
-                    f"Epoch {engine.state.epoch:3d} | train MSE {tr:.4f} | val MSE {va:.4f}"
-                )
-
-        trainer.run(train_loader, max_epochs=epochs)
-
-        val_evaluator.run(train_loader)
-        print(f"\nTrain MSE: {val_evaluator.state.metrics['loss']:.4f}")
-
-        val_evaluator.run(test_loader)
-        print(f"Test MSE: {val_evaluator.state.metrics['loss']:.4f}")
-
-        return model, history
-
-    return (run_training,)
-
-
-@app.cell
-def _(
-    AutoEncoder,
-    gene_names,
-    nn,
-    run_training,
-    torch,
-    train_loader,
-    val_loader,
-):
+def _(gene_names, nn, sci, test_loader, torch, train_loader, val_loader):
     device = (
         "cuda"
         if torch.cuda.is_available()
@@ -418,19 +169,20 @@ def _(
         else "cpu"
     )
 
-    model = AutoEncoder(
+    model = sci.model.AutoEncoder(
         n_genes=len(gene_names),
         n_hidden_1=256,
         n_hidden_2=100,
         n_latent=32,
     ).to(device)
 
-    model, history = run_training(
+    model, history = sci.model.run_training(
         model=model,
         optimiser=torch.optim.Adam(model.parameters(), lr=1e-3),
         criterion=nn.MSELoss(),
         train_loader=train_loader,
         val_loader=val_loader,
+        test_loader=test_loader,
         device=device,
         epochs=100,
     )
@@ -438,19 +190,8 @@ def _(
 
 
 @app.cell
-def _(history, pl, plt):
-    def plot_training_curves(history):
-        df_hist = pl.DataFrame(history)
-
-        fig, ax = plt.subplots(figsize=(15, 4))
-        ax.plot(df_hist["epoch"], df_hist["train"], label="train")
-        ax.plot(df_hist["epoch"], df_hist["val"], label="val")
-        ax.set(xlabel="Epoch", ylabel="MSE", title="Model Training Curve")
-        ax.legend()
-
-        return fig
-
-    plot_training_curves(history)
+def _(history, sci):
+    sci.viz.plot_training_curves(history)
 
 
 @app.cell(hide_code=True)
@@ -461,45 +202,17 @@ def _(mo):
 
 
 @app.cell
-def _(torch):
-    def run_inference(model, x_arr, device):
-        x_arr = torch.as_tensor(x_arr, dtype=torch.float32)
-
-        model.eval()
-        with torch.no_grad():
-            h, xhat = model(x_arr.to(device))
-
-        h = h.cpu().numpy()
-        xhat = xhat.cpu().numpy()
-
-        return h, xhat
-
-    return (run_inference,)
-
-
-@app.function
-def split_idx_by_condition(idx, conditions):
-    is_ctrl = conditions[idx] == "ctrl"
-    is_stim = conditions[idx] == "stim"
-
-    idx_ctrl = idx[is_ctrl]
-    idx_stim = idx[is_stim]
-
-    return (idx_ctrl, idx_stim)
-
-
-@app.cell
-def _(conditions, device, model, run_inference, test_idx, trainval_idx, x_arr):
+def _(conditions, device, model, sci, test_idx, trainval_idx, x_arr):
     # run inference on all data at once
-    h_arr, xhat_arr = run_inference(model=model, x_arr=x_arr, device=device)
+    h_arr, xhat_arr = sci.model.run_inference(model=model, x_arr=x_arr, device=device)
 
     # create idx to subset arrays
-    idx_trainval_ctrl, idx_trainval_stim = split_idx_by_condition(
+    idx_trainval_ctrl, idx_trainval_stim = sci.analysis.split_idx_by_condition(
         trainval_idx,
         conditions,
     )
 
-    idx_test_ctrl, idx_test_stim = split_idx_by_condition(
+    idx_test_ctrl, idx_test_stim = sci.analysis.split_idx_by_condition(
         test_idx,
         conditions,
     )
@@ -554,46 +267,17 @@ def _(conditions, device, model, run_inference, test_idx, trainval_idx, x_arr):
 
 
 @app.cell
-def _(torch):
-    def steer_and_reconstruct(h, direction, alpha, model, device):
-
-        # steer latent emb
-        h_steered = h + (alpha * direction)
-
-        # reconstruct cells from steered latent emb
-        with torch.no_grad():
-            xhat_steered = (
-                model.dec(torch.as_tensor(h_steered, device=device))
-                .cpu()
-                .numpy()
-            )
-
-        return h_steered, xhat_steered
-
-    return (steer_and_reconstruct,)
-
-
-@app.cell
-def _(
-    device,
-    h_test_ctrl,
-    h_trainval_ctrl,
-    h_trainval_stim,
-    model,
-    steer_and_reconstruct,
-):
+def _(device, h_test_ctrl, h_trainval_ctrl, h_trainval_stim, model, sci):
     ifn_direction = h_trainval_stim.mean(0) - h_trainval_ctrl.mean(0)
 
-    h_trainval_ctrl_steered, xhat_trainval_ctrl_steered = (
-        steer_and_reconstruct(
-            h_trainval_ctrl,
-            ifn_direction,
-            alpha=1.0,
-            model=model,
-            device=device,
-        )
+    h_trainval_ctrl_steered, xhat_trainval_ctrl_steered = sci.analysis.steer_and_reconstruct(
+        h_trainval_ctrl,
+        ifn_direction,
+        alpha=1.0,
+        model=model,
+        device=device,
     )
-    h_test_ctrl_steered, xhat_test_ctrl_steered = steer_and_reconstruct(
+    h_test_ctrl_steered, xhat_test_ctrl_steered = sci.analysis.steer_and_reconstruct(
         h_test_ctrl,
         ifn_direction,
         alpha=1.0,
@@ -872,7 +556,7 @@ def _(np, pl, plt, sns):
             ).set(title=f"{split.title()} Split", ylabel="score", xlabel="")
 
         fig.suptitle(
-            f"{title} ({coverage['n_in_model']}/{coverage['n_in_pathway']} genes in model)",
+            f"{title} ({coverage['n_in_model']}/{coverage['n_in_pathway']} genes i n model)",
             fontsize=16,
         )
         return fig
@@ -1051,7 +735,7 @@ def _(
         min_genes=25,
     )
 
-    plot_pathway_delta(_df, "Held-Out Donor: Hallmark Pathways (Steered vs Real)", label_top_n=5)
+    plot_pathway_delta(_df, "Held-Out Donor: Hallmark Pathways (Steered vs Real)", label_top_n=8)
 
 
 @app.cell(hide_code=True)
@@ -1195,6 +879,21 @@ def _(
         gene_pathway=pathways_hallmark["Interferon Alpha Response"],
         top_n=10,
     )
+
+
+@app.cell
+def _():
+    return
+
+
+@app.cell
+def _():
+    return
+
+
+@app.cell
+def _():
+    return
 
 
 if __name__ == "__main__":
