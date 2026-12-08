@@ -1,7 +1,7 @@
 import marimo
 
 __generated_with = "0.26.0"
-app = marimo.App(width="medium")
+app = marimo.App(width="medium", auto_download=["ipynb"])
 
 
 @app.cell(hide_code=True)
@@ -82,9 +82,7 @@ def _(df_obs, plt, sns):
             data=df_obs.to_pandas(), y="cell_type", hue="label", ax=axes["b"]
         ).tick_params(axis="x", labelrotation=45)
 
-        sns.countplot(
-            data=df_obs.to_pandas(), y="replicate", hue="label", ax=axes["c"]
-        )
+        sns.countplot(data=df_obs.to_pandas(), y="replicate", hue="label", ax=axes["c"])
 
         sns.countplot(
             data=df_obs.to_pandas(),
@@ -130,9 +128,7 @@ def _(df_obs, plt, sns):
             split=True,
             inner="quartile",
             ax=axes["a"],
-        ).set(
-            title="number of detected mRNA molecules across all genes in a cell"
-        )
+        ).set(title="number of detected mRNA molecules across all genes in a cell")
         axes["a"].tick_params(axis="x", labelrotation=45)
 
         sns.violinplot(
@@ -181,9 +177,7 @@ def _(np, pl, sp):
                 }
             )
             .sort("avg_pct_per_cell", descending=True)
-            .with_columns(
-                pl.col("avg_pct_per_cell").cum_sum().alias("cum_pct")
-            )
+            .with_columns(pl.col("avg_pct_per_cell").cum_sum().alias("cum_pct"))
         )
 
         return df_avg_gene_contrib
@@ -211,9 +205,7 @@ def _(df_gc, plt, sns):
 
         top = df_gc.head(30).to_pandas()
 
-        sns.barplot(
-            data=top, y="gene", x="avg_pct_per_cell", ax=axes["a"]
-        ).set(
+        sns.barplot(data=top, y="gene", x="avg_pct_per_cell", ax=axes["a"]).set(
             title="Top 30 genes: avg % of a cell's molecules",
             xlabel="avg % per cell",
             ylabel="",

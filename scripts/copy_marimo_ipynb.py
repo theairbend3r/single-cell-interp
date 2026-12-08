@@ -1,5 +1,5 @@
 """
-For each staged marimo notebook, copy __marimo__/<name>.ipynb next to it,
+For each staged marimo notebook, copy __marimo__/<name>.ipynb to reports/ dir,
 optionally removing code so only outputs (plots, tables, text) and markdown remain.
 Fails the commit if a snapshot is missing.
 """
@@ -44,7 +44,8 @@ def main(paths: list[str]) -> int:
         if STRIP_CODE:
             nb = strip_code(nb)
 
-        dest = nb_path.with_suffix(".ipynb")
+        dest = Path("reports") / nb_path.with_suffix(".ipynb")
+        dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(
             json.dumps(nb, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
         )
