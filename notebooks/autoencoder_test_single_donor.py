@@ -9,16 +9,17 @@ def _(mo):
     mo.md(r"""
     # Autoencoder: Test a Single Donor
 
+
     How does a single-cell autoencoder represent the interferon response?
     """)
 
 
 @app.cell
 def _():
-    import marimo as mo
-
-    import torch
     import gseapy
+    import marimo as mo
+    import torch
+
     import single_cell_interp as sci
 
     SEED = 99
@@ -49,9 +50,7 @@ def _(mo):
 @app.cell
 def _(gseapy, sci):
     adata = sci.data.load_data("kang2018")
-    pathways_hallmark = gseapy.get_library(
-        "MSigDB_Hallmark_2020", organism="Human"
-    )
+    pathways_hallmark = gseapy.get_library("MSigDB_Hallmark_2020", organism="Human")
     return adata, pathways_hallmark
 
 
@@ -64,15 +63,13 @@ def _(mo):
 
 @app.cell
 def _(adata, sci):
-    ad, x_arr, gene_names, cell_types, donors, conditions = (
-        sci.process.preprocess(
-            adata=adata,
-            min_cells=10,
-            target_sum=1e4,
-            n_top_genes=5_000,
-            batch_key="replicate",
-            extra_genes=None,  # pathways_hallmark["Interferon Alpha Response"],
-        )
+    ad, x_arr, gene_names, cell_types, donors, conditions = sci.process.preprocess(
+        adata=adata,
+        min_cells=10,
+        target_sum=1e4,
+        n_top_genes=5_000,
+        batch_key="replicate",
+        extra_genes=None,  # pathways_hallmark["Interferon Alpha Response"],
     )
     print(f"(cells, genes) = {x_arr.shape}")
     print(
@@ -93,9 +90,7 @@ def _(mo):
 
 @app.cell
 def _(donors, sci):
-    folds = sci.process.traintest_split_leaveonedonorout(
-        donors=donors, n_test=1
-    )
+    folds = sci.process.traintest_split_leaveonedonorout(donors=donors, n_test=1)
 
     fold_id = 0
     train_donors = folds[fold_id]["train"]
@@ -194,9 +189,7 @@ def _(mo):
 @app.cell
 def _(conditions, device, model, sci, test_idx, trainval_idx, x_arr):
     # run inference on all data at once
-    h_arr, xhat_arr = sci.ml.run_inference(
-        model=model, x_arr=x_arr, device=device
-    )
+    h_arr, xhat_arr = sci.ml.run_inference(model=model, x_arr=x_arr, device=device)
 
     # create idx to subset arrays
     idx_trainval_ctrl, idx_trainval_stim = sci.analysis.split_idx_by_condition(
@@ -271,14 +264,12 @@ def _(device, h_test_ctrl, h_trainval_ctrl, h_trainval_stim, model, sci):
             device=device,
         )
     )
-    h_test_ctrl_steered, xhat_test_ctrl_steered = (
-        sci.analysis.steer_and_reconstruct(
-            h_test_ctrl,
-            ifn_direction,
-            alpha=1.0,
-            model=model,
-            device=device,
-        )
+    h_test_ctrl_steered, xhat_test_ctrl_steered = sci.analysis.steer_and_reconstruct(
+        h_test_ctrl,
+        ifn_direction,
+        alpha=1.0,
+        model=model,
+        device=device,
     )
 
     print(
@@ -305,15 +296,12 @@ def _(mo):
 
 @app.cell
 def _(SEED, sci):
-    def create_figure_steering_pca(
-        h_arr, h_steered, split_idx, cell_types, donors
-    ):
+    def create_figure_steering_pca(h_arr, h_steered, split_idx, cell_types, donors):
         df = sci.analysis.create_pca_df(
             h_arr, h_steered, split_idx, cell_types, donors, seed=SEED
         )
         figs = {
-            split: sci.viz.plot_steering_pca(df, split)
-            for split in ("train", "test")
+            split: sci.viz.plot_steering_pca(df, split) for split in ("train", "test")
         }
 
         return figs
