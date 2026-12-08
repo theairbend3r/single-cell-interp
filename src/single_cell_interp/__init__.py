@@ -1,2 +1,1 @@
-def hello() -> str:
-    return "Hello from single-cell-interp!"
+from . import data, process, ml, viz, analysis
