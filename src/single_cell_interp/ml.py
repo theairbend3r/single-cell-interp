@@ -19,12 +19,12 @@ from ignite.engine import (
 )
 
 
-
 def seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
-    torch.manual_seed(seed)                                  
+    torch.manual_seed(seed)
     torch.use_deterministic_algorithms(True, warn_only=True)
+
 
 def create_autonencoder_dataloader(
     x_arr,
@@ -53,13 +53,13 @@ def create_autonencoder_dataloader(
     x_val = x_all[val_idx]
     x_test = x_all[test_idx]
 
-
-
     g = torch.Generator().manual_seed(seed)
     train_loader = DataLoader(
         TensorDataset(x_train), batch_size=batch_size, shuffle=True, generator=g
     )
-    val_loader = DataLoader(TensorDataset(x_val), batch_size=batch_size, shuffle=False, generator=g)
+    val_loader = DataLoader(
+        TensorDataset(x_val), batch_size=batch_size, shuffle=False, generator=g
+    )
     test_loader = DataLoader(
         TensorDataset(x_test), batch_size=batch_size, shuffle=False, generator=g
     )
@@ -75,27 +75,37 @@ def create_autonencoder_dataloader(
     )
 
 
+def mlp_block(n_in, n_out, dropout):
+    return nn.Sequential(
+        nn.Linear(n_in, n_out), nn.LayerNorm(n_out), nn.GELU(), nn.Dropout(dropout)
+    )
+
 
 class AutoEncoder(nn.Module):
-    def __init__(self, n_genes, n_hidden_1, n_hidden_2, n_latent):
+    def __init__(
+        self, n_genes, n_latent=32, n_hidden=(512, 256), dropout=0.1, input_dropout=0.1
+    ):
         super().__init__()
-        self.enc = nn.Sequential(
-            nn.Linear(n_genes, n_hidden_1),
-            nn.ReLU(),
-            nn.Linear(n_hidden_1, n_hidden_2),
-            nn.ReLU(),
-            nn.Linear(n_hidden_2, n_latent),
-        )
-        self.dec = nn.Sequential(
-            nn.Linear(n_latent, n_hidden_2),
-            nn.ReLU(),
-            nn.Linear(n_hidden_2, n_hidden_1),
-            nn.ReLU(),
-            nn.Linear(n_hidden_1, n_genes),
-        )
+        self.input_dropout = nn.Dropout(input_dropout)
+
+        enc, d = [], n_genes
+        for h in n_hidden:
+            enc.append(mlp_block(d, h, dropout))
+            d = h
+        self.enc = nn.Sequential(*enc, nn.Linear(d, n_latent))
+
+        dec, d = [], n_latent
+        for h in reversed(n_hidden):
+            dec.append(mlp_block(d, h, dropout))
+            d = h
+        self.dec_nonlinear = nn.Sequential(*dec, nn.Linear(d, n_genes))
+        self.dec_linear = nn.Linear(n_latent, n_genes)
+
+    def dec(self, h):
+        return self.dec_linear(h) + self.dec_nonlinear(h)
 
     def forward(self, x):
-        h = self.enc(x)
+        h = self.enc(self.input_dropout(x))
         xhat = self.dec(h)
 
         return h, xhat
@@ -169,7 +179,6 @@ def run_training(
 
     final_evaluator.run(test_loader)
     print(f"Test MSE: {final_evaluator.state.metrics['loss']:.4f}")
-
 
     return model, history
 
