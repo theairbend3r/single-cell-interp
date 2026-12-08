@@ -31,6 +31,7 @@ build-backend = "uv_build"
 dev = [
     "marimo>=0.26.0",
     "nbformat>=5.11.1",
+    "prek>=0.6.1",
     "ruff>=0.17.6",
     "ty>=1.2.0",
 ]
