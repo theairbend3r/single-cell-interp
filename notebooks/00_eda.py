@@ -9,7 +9,7 @@ def _(mo):
     mo.md(r"""
     # Exploratory Analysis
 
-    How does a single-cell autoencoder represent the interferon response?
+    How does an autoencoder represent the interferon response in single-cell RNA-seq of PBMCs?
     """)
 
 
