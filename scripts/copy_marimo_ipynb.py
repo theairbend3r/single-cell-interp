@@ -10,6 +10,9 @@ import sys
 from pathlib import Path
 
 STRIP_CODE = True
+REPORTS_DIR = (
+    Path(__file__).resolve().parents[1] / "reports"
+)  # <repo>/reports, wherever you run it from
 
 
 def strip_code(nb: dict) -> dict:
@@ -44,7 +47,7 @@ def main(paths: list[str]) -> int:
         if STRIP_CODE:
             nb = strip_code(nb)
 
-        dest = Path("reports") / nb_path.with_suffix(".ipynb")
+        dest = REPORTS_DIR / nb_path.with_suffix(".ipynb").name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(
             json.dumps(nb, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
