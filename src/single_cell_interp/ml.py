@@ -1,6 +1,13 @@
+import os
+import random
+
+import numpy as np
+import sklearn as sk
+
 import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset, DataLoader
+
 from ignite.utils import manual_seed
 from ignite.metrics import Accuracy, Loss
 from ignite.handlers import EarlyStopping
@@ -10,6 +17,63 @@ from ignite.engine import (
     create_supervised_trainer,
     create_supervised_evaluator,
 )
+
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)                                  
+    torch.use_deterministic_algorithms(True, warn_only=True)
+
+def create_autonencoder_dataloader(
+    x_arr,
+    donors,
+    train_donors,
+    test_donors,
+    conditions,
+    val_size,
+    batch_size,
+    seed,
+):
+    trainval_idx = np.where(np.isin(donors, train_donors))[0]
+    test_idx = np.where(np.isin(donors, test_donors))[0]
+
+    strata = np.char.add(np.char.add(donors.astype(str), "_"), conditions.astype(str))
+
+    train_idx, val_idx = sk.model_selection.train_test_split(
+        trainval_idx,
+        test_size=val_size,
+        random_state=seed,
+        stratify=strata[trainval_idx],
+    )
+
+    x_all = torch.tensor(x_arr, dtype=torch.float32)
+    x_train = x_all[train_idx]
+    x_val = x_all[val_idx]
+    x_test = x_all[test_idx]
+
+
+
+    g = torch.Generator().manual_seed(seed)
+    train_loader = DataLoader(
+        TensorDataset(x_train), batch_size=batch_size, shuffle=True, generator=g
+    )
+    val_loader = DataLoader(TensorDataset(x_val), batch_size=batch_size, shuffle=False, generator=g)
+    test_loader = DataLoader(
+        TensorDataset(x_test), batch_size=batch_size, shuffle=False, generator=g
+    )
+
+    return (
+        train_loader,
+        val_loader,
+        test_loader,
+        trainval_idx,
+        train_idx,
+        val_idx,
+        test_idx,
+    )
+
 
 
 class AutoEncoder(nn.Module):
@@ -97,11 +161,15 @@ def run_training(
 
     trainer.run(train_loader, max_epochs=epochs)
 
-    val_evaluator.run(train_loader)
-    print(f"\nTrain MSE: {val_evaluator.state.metrics['loss']:.4f}")
+    final_evaluator = Engine(eval_step)
+    Loss(criterion).attach(final_evaluator, "loss")
 
-    val_evaluator.run(test_loader)
-    print(f"Test MSE: {val_evaluator.state.metrics['loss']:.4f}")
+    final_evaluator.run(train_loader)
+    print(f"\nTrain MSE: {final_evaluator.state.metrics['loss']:.4f}")
+
+    final_evaluator.run(test_loader)
+    print(f"Test MSE: {final_evaluator.state.metrics['loss']:.4f}")
+
 
     return model, history
 
