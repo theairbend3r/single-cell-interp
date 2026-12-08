@@ -17,6 +17,7 @@ def plot_training_curves(history):
 
     return fig
 
+
 def plot_steering_pca(df, split):
 
     n_cols = 4
@@ -31,7 +32,7 @@ def plot_steering_pca(df, split):
     n_rows_celltypes = int(np.ceil(len(cell_types_unique) / n_cols))
 
     fig = plt.figure(
-        figsize=(4 * n_cols, 3 * (n_rows_celltypes + 1.3)),
+        figsize=(4 * n_cols, 3.5 * (n_rows_celltypes + 1.3)),
         constrained_layout=True,
     )
 
@@ -60,7 +61,9 @@ def plot_steering_pca(df, split):
         ax.legend(markerscale=5)
 
     # bottom: one panel per cell type
-    ax_ct = bottom.subplots(n_rows_celltypes, n_cols, sharex=True, sharey=True, squeeze=False)
+    ax_ct = bottom.subplots(
+        n_rows_celltypes, n_cols, sharex=True, sharey=True, squeeze=False
+    )
 
     for ax, ct in zip(ax_ct.flat, cell_types_unique):
         ax.scatter(pdf["pc1"], pdf["pc2"], s=1, c="lightgrey")
@@ -99,7 +102,6 @@ def plot_steering_pca(df, split):
     return fig
 
 
-
 def plot_pathway_score(df, title, coverage, splits=("train", "test")):
     conditions_unique = ["ctrl", "ctrl_steered", "stim"]
     cell_types_unique = sorted(df["cell_type"].unique().to_list())
@@ -131,7 +133,6 @@ def plot_pathway_score(df, title, coverage, splits=("train", "test")):
         fontsize=16,
     )
     return fig
-
 
 
 def plot_pathway_delta(df, title, label_top_n=7):
@@ -196,9 +197,7 @@ def plot_steering_delta_heatmap(
         cmap="viridis",
         interpolation="nearest",
     )
-    fig.colorbar(
-        im, ax=ax, label="steered − ctrl (decoded log-expression)"
-    )
+    fig.colorbar(im, ax=ax, label="steered − ctrl (decoded log-expression)")
 
     # separator between gene blocks
     ax.axvline(len(cols_pathway) - 0.5, color="white", ls="-.", lw=1)
