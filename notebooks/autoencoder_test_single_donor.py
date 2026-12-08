@@ -17,43 +17,26 @@ def _(mo):
 def _():
     import marimo as mo
 
-    import itertools
-    from typing import Literal
-
-    import gseapy
-    import pertpy.data
-    import scanpy as sc
-    from anndata.acc import A
-
-    import numpy as np
-    import sklearn as sk
-    import scipy as sp
-    import polars as pl
-
-    import matplotlib.pyplot as plt
-    import seaborn as sns
-
     import torch
-    import torch.nn as nn
-    from torch.utils.data import TensorDataset, DataLoader
-    from ignite.utils import manual_seed
-    from ignite.metrics import Accuracy, Loss
-    from ignite.handlers import EarlyStopping
-    from ignite.engine import (
-        Engine,
-        Events,
-        create_supervised_trainer,
-        create_supervised_evaluator,
-    )
-
+    import gseapy
     import single_cell_interp as sci
 
-    sns.set_style("darkgrid")
-
     SEED = 99
+    return SEED, gseapy, mo, sci, torch
 
-    manual_seed(SEED)
-    return gseapy, mo, nn, sci, torch
+
+@app.cell
+def _(torch):
+    device = (
+        "cuda"
+        if torch.cuda.is_available()
+        else "mps"
+        if torch.backends.mps.is_available()
+        else "cpu"
+    )
+
+    print(f"Using device = {device}.")
+    return (device,)
 
 
 @app.cell(hide_code=True)
@@ -80,7 +63,7 @@ def _(mo):
 
 
 @app.cell
-def _(adata, pathways_hallmark, sci):
+def _(adata, sci):
     ad, x_arr, gene_names, cell_types, donors, conditions = (
         sci.process.preprocess(
             adata=adata,
@@ -88,7 +71,7 @@ def _(adata, pathways_hallmark, sci):
             target_sum=1e4,
             n_top_genes=5_000,
             batch_key="replicate",
-            extra_genes=pathways_hallmark["Interferon Alpha Response"],
+            extra_genes=None,  # pathways_hallmark["Interferon Alpha Response"],
         )
     )
     print(f"(cells, genes) = {x_arr.shape}")
@@ -126,7 +109,7 @@ def _(donors, sci):
 
 
 @app.cell
-def _(conditions, donors, sci, test_donors, train_donors, x_arr):
+def _(SEED, conditions, donors, sci, test_donors, train_donors, x_arr):
     (
         train_loader,
         val_loader,
@@ -135,7 +118,7 @@ def _(conditions, donors, sci, test_donors, train_donors, x_arr):
         train_idx,
         val_idx,
         test_idx,
-    ) = sci.process.create_autonencoder_dataloader(
+    ) = sci.ml.create_autonencoder_dataloader(
         x_arr=x_arr,
         donors=donors,
         train_donors=train_donors,
@@ -143,7 +126,7 @@ def _(conditions, donors, sci, test_donors, train_donors, x_arr):
         conditions=conditions,
         val_size=0.1,
         batch_size=1024,
-        seed=99,
+        seed=SEED,
     )
     return (
         test_idx,
@@ -164,14 +147,17 @@ def _(test_idx, train_idx, val_idx):
 
 
 @app.cell
-def _(gene_names, nn, sci, test_loader, torch, train_loader, val_loader):
-    device = (
-        "cuda"
-        if torch.cuda.is_available()
-        else "mps"
-        if torch.backends.mps.is_available()
-        else "cpu"
-    )
+def _(
+    SEED,
+    device,
+    gene_names,
+    sci,
+    test_loader,
+    torch,
+    train_loader,
+    val_loader,
+):
+    sci.ml.seed_everything(SEED)
 
     model = sci.ml.AutoEncoder(
         n_genes=len(gene_names),
@@ -183,14 +169,14 @@ def _(gene_names, nn, sci, test_loader, torch, train_loader, val_loader):
     model, history = sci.ml.run_training(
         model=model,
         optimiser=torch.optim.Adam(model.parameters(), lr=1e-3),
-        criterion=nn.MSELoss(),
+        criterion=torch.nn.MSELoss(),
         train_loader=train_loader,
         val_loader=val_loader,
         test_loader=test_loader,
         device=device,
-        epochs=100,
+        epochs=50,
     )
-    return device, history, model
+    return history, model
 
 
 @app.cell
@@ -318,44 +304,12 @@ def _(mo):
 
 
 @app.cell
-def _(
-    cell_types,
-    donors,
-    h_arr,
-    h_test_ctrl_steered,
-    h_trainval_ctrl_steered,
-    idx_test_ctrl,
-    idx_test_stim,
-    idx_trainval_ctrl,
-    idx_trainval_stim,
-    sci,
-):
-    df_pca = sci.analysis.create_pca_df(
-        h_arr=h_arr,
-        h_steered={
-            "train": h_trainval_ctrl_steered,
-            "test": h_test_ctrl_steered,
-        },
-        split_idx={
-            ("train", "ctrl"): idx_trainval_ctrl,
-            ("train", "stim"): idx_trainval_stim,
-            ("test", "ctrl"): idx_test_ctrl,
-            ("test", "stim"): idx_test_stim,
-        },
-        cell_types=cell_types,
-        donors=donors,
-    )
-
-    df_pca
-
-
-@app.cell
-def _(sci):
+def _(SEED, sci):
     def create_figure_steering_pca(
         h_arr, h_steered, split_idx, cell_types, donors
     ):
         df = sci.analysis.create_pca_df(
-            h_arr, h_steered, split_idx, cell_types, donors
+            h_arr, h_steered, split_idx, cell_types, donors, seed=SEED
         )
         figs = {
             split: sci.viz.plot_steering_pca(df, split)
@@ -421,7 +375,6 @@ def _(sci):
         gene_names,
         cell_types,
     ):
-        """Look up the pathway by name, build the scores, and plot; the title always matches the data."""
         df, coverage = sci.analysis.create_pathway_score_df(
             xhat_arr,
             xhat_steered,
@@ -553,7 +506,7 @@ def _(
         xhat_stim=xhat_arr[idx_test_stim],
         pathways=pathways_hallmark,
         gene_names=gene_names,
-        min_genes=25,
+        min_genes=20,
     )
 
     sci.viz.plot_pathway_delta(
@@ -607,6 +560,11 @@ def _(
         gene_pathway=pathways_hallmark["Interferon Alpha Response"],
         top_n=10,
     )
+
+
+@app.cell
+def _():
+    return
 
 
 if __name__ == "__main__":
