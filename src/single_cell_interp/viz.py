@@ -3,6 +3,8 @@ import polars as pl
 import seaborn as sns
 import matplotlib.pyplot as plt
 
+sns.set_style("darkgrid")
+
 
 def plot_training_curves(history):
     df_hist = pl.DataFrame(history)

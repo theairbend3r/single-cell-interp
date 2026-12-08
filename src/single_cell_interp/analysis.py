@@ -28,9 +28,9 @@ def steer_and_reconstruct(h, direction, alpha, model, device):
     return h_steered, xhat_steered
 
 
-def create_pca_df(h_arr, h_steered, split_idx, cell_types, donors):
+def create_pca_df(h_arr, h_steered, split_idx, cell_types, donors, seed):
 
-    pca = sk.decomposition.PCA(n_components=2).fit(h_arr)
+    pca = sk.decomposition.PCA(n_components=2, random_state=seed).fit(h_arr)
 
     frames = []
     for (split, condition), i in split_idx.items():
