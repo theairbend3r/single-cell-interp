@@ -82,9 +82,7 @@ def mlp_block(n_in, n_out, dropout):
 
 
 class AutoEncoder(nn.Module):
-    def __init__(
-        self, n_genes, n_latent=32, n_hidden=(512, 256), dropout=0.1, input_dropout=0.1
-    ):
+    def __init__(self, n_genes, n_latent, n_hidden, dropout, input_dropout):
         super().__init__()
         self.input_dropout = nn.Dropout(input_dropout)
 

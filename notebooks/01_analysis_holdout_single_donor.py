@@ -7,26 +7,23 @@ app = marimo.App(width="medium", auto_download=["ipynb"])
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    # Autoencoder: Test a Single Donor
+    # Analysis: Single Test Donor
 
-    How does an autoencoder represent the interferon response in single-cell RNA-seq of PBMCs?
+    How does an autoencoder represent the interferon response in single-cell RNA-seq of PBMCs? The model is trained on 7 donors 1 donor held out as the test set.
     """)
 
 
 @app.cell
 def _():
-    import gseapy
     import marimo as mo
+
+    from dataclasses import dataclass, asdict
+
+    import gseapy
     import torch
 
     import single_cell_interp as sci
 
-    SEED = 99
-    return SEED, gseapy, mo, sci, torch
-
-
-@app.cell
-def _(torch):
     device = (
         "cuda"
         if torch.cuda.is_available()
@@ -34,9 +31,46 @@ def _(torch):
         if torch.backends.mps.is_available()
         else "cpu"
     )
-
     print(f"Using device = {device}.")
-    return (device,)
+    return asdict, dataclass, device, gseapy, mo, sci, torch
+
+
+@app.cell
+def _(asdict, dataclass, mo):
+    @dataclass(frozen=True)
+    class Config:
+        # data
+        dataset: str = "kang2018"
+        seed: int = 99
+
+        # preprocess
+        min_cells: int = 10
+        target_sum: float = 1e4
+        n_top_genes: int = 5_000
+        batch_key: str = "replicate"
+        extra_genes: list[str] | None = (
+            None  # pathways_hallmark["Interferon Alpha Response"]
+        )
+
+        # train-test split
+        val_size: float = 0.1
+
+        # ml
+        batch_size: int = 1024
+        lr: float = 1e-3
+        n_hidden: tuple[int, ...] = (512, 256, 128, 64)
+        n_latent: int = 64
+        epochs: int = 300
+
+        # steer
+        steer_alpha: float = 1.0
+
+    cfg = Config()
+
+    mo.md(
+        "## Config\n\n" + "\n".join(f"- **{k}**: `{v}`" for k, v in asdict(cfg).items())
+    )
+    return (cfg,)
 
 
 @app.cell(hide_code=True)
@@ -47,9 +81,12 @@ def _(mo):
 
 
 @app.cell
-def _(gseapy, sci):
-    adata = sci.data.load_data("kang2018")
+def _(cfg, gseapy, sci):
+    adata = sci.data.load_data(cfg.dataset)
     pathways_hallmark = gseapy.get_library("MSigDB_Hallmark_2020", organism="Human")
+
+    print("Before pre-processing\n")
+    print(f"(cells, genes) = {adata.shape}")
     return adata, pathways_hallmark
 
 
@@ -61,22 +98,25 @@ def _(mo):
 
 
 @app.cell
-def _(adata, sci):
+def _(adata, cfg, sci):
     ad, x_arr, gene_names, cell_types, donors, conditions = sci.process.preprocess(
         adata=adata,
-        min_cells=10,
-        target_sum=1e4,
-        n_top_genes=5_000,
-        batch_key="replicate",
-        extra_genes=None,  # pathways_hallmark["Interferon Alpha Response"],
+        min_cells=cfg.min_cells,
+        target_sum=cfg.target_sum,
+        n_top_genes=cfg.n_top_genes,
+        batch_key=cfg.batch_key,
+        extra_genes=cfg.extra_genes,
     )
-    print(f"(cells, genes) = {x_arr.shape}")
+    print("After pre-procesing\n")
+    print(f"x_arr (cells, genes) = {x_arr.shape}")
     print(
-        gene_names.shape,
-        cell_types.shape,
-        donors.shape,
-        conditions.shape,
+        f"gene_names: {gene_names.shape} (one name per gene, i.e. per column of x_arr)"
     )
+    print(
+        f"cell_types: {cell_types.shape} (one cell type per cell, i.e. per row of x_arr)"
+    )
+    print(f"donors: {donors.shape} (one donor per cell)")
+    print(f"conditions: {conditions.shape} (one condition, ctrl/stim, per cell)")
     return cell_types, conditions, donors, gene_names, x_arr
 
 
@@ -103,7 +143,7 @@ def _(donors, sci):
 
 
 @app.cell
-def _(SEED, conditions, donors, sci, test_donors, train_donors, x_arr):
+def _(cfg, conditions, donors, sci, test_donors, train_donors, x_arr):
     (
         train_loader,
         val_loader,
@@ -118,31 +158,20 @@ def _(SEED, conditions, donors, sci, test_donors, train_donors, x_arr):
         train_donors=train_donors,
         test_donors=test_donors,
         conditions=conditions,
-        val_size=0.1,
-        batch_size=1024,
-        seed=SEED,
-    )
-    return (
-        test_idx,
-        test_loader,
-        train_idx,
-        train_loader,
-        trainval_idx,
-        val_idx,
-        val_loader,
+        val_size=cfg.val_size,
+        batch_size=cfg.batch_size,
+        seed=cfg.seed,
     )
 
-
-@app.cell
-def _(test_idx, train_idx, val_idx):
     print(
         f"train: {len(train_idx)} cells | val: {len(val_idx)} cells | test: {len(test_idx)} cells"
     )
+    return test_idx, test_loader, train_loader, trainval_idx, val_loader
 
 
 @app.cell
 def _(
-    SEED,
+    cfg,
     device,
     gene_names,
     sci,
@@ -151,24 +180,25 @@ def _(
     train_loader,
     val_loader,
 ):
-    sci.ml.seed_everything(SEED)
+    sci.ml.seed_everything(cfg.seed)
 
     model = sci.ml.AutoEncoder(
         n_genes=len(gene_names),
-        n_hidden_1=256,
-        n_hidden_2=100,
-        n_latent=32,
+        n_hidden=cfg.n_hidden,
+        n_latent=cfg.n_latent,
     ).to(device)
+
+    print(model)
 
     model, history = sci.ml.run_training(
         model=model,
-        optimiser=torch.optim.Adam(model.parameters(), lr=1e-3),
+        optimiser=torch.optim.Adam(model.parameters(), lr=cfg.lr),
         criterion=torch.nn.MSELoss(),
         train_loader=train_loader,
         val_loader=val_loader,
         test_loader=test_loader,
         device=device,
-        epochs=50,
+        epochs=cfg.epochs,
     )
     return history, model
 
@@ -181,7 +211,7 @@ def _(history, sci):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## Analysis
+    Run Inference.
     """)
 
 
@@ -251,14 +281,51 @@ def _(conditions, device, model, sci, test_idx, trainval_idx, x_arr):
 
 
 @app.cell
-def _(device, h_test_ctrl, h_trainval_ctrl, h_trainval_stim, model, sci):
+def _(cfg, test_idx, trainval_idx, x_arr, xhat_arr):
+    import numpy as np
+    import sklearn as sk
+
+    def mse(a, b):
+        return float(((a - b) ** 2).mean())
+
+    def compare_nn_to_pca(x_train, x_test, xhat_test_nn, n_latent, seed):
+        pca = sk.decomposition.PCA(n_components=n_latent, random_state=seed).fit(
+            x_train
+        )
+        xhat_test_pca = pca.inverse_transform(pca.transform(x_test))
+        xhat_test_mean = np.broadcast_to(x_train.mean(0), x_test.shape)
+
+        return {
+            "AE": mse(xhat_test_nn, x_test),
+            "PCA": mse(xhat_test_pca, x_test),
+            "mean cell": mse(xhat_test_mean, x_test),
+        }
+
+    compare_nn_to_pca(
+        x_train=x_arr[trainval_idx],
+        x_test=x_arr[test_idx],
+        xhat_test_nn=xhat_arr[test_idx],
+        n_latent=cfg.n_latent,
+        seed=cfg.seed,
+    )
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Analysis
+    """)
+
+
+@app.cell
+def _(cfg, device, h_test_ctrl, h_trainval_ctrl, h_trainval_stim, model, sci):
     ifn_direction = h_trainval_stim.mean(0) - h_trainval_ctrl.mean(0)
 
     h_trainval_ctrl_steered, xhat_trainval_ctrl_steered = (
         sci.analysis.steer_and_reconstruct(
             h_trainval_ctrl,
             ifn_direction,
-            alpha=1.0,
+            alpha=cfg.steer_alpha,
             model=model,
             device=device,
         )
@@ -266,7 +333,7 @@ def _(device, h_test_ctrl, h_trainval_ctrl, h_trainval_stim, model, sci):
     h_test_ctrl_steered, xhat_test_ctrl_steered = sci.analysis.steer_and_reconstruct(
         h_test_ctrl,
         ifn_direction,
-        alpha=1.0,
+        alpha=cfg.steer_alpha,
         model=model,
         device=device,
     )
@@ -294,10 +361,10 @@ def _(mo):
 
 
 @app.cell
-def _(SEED, sci):
+def _(cfg, sci):
     def create_figure_steering_pca(h_arr, h_steered, split_idx, cell_types, donors):
         df = sci.analysis.create_pca_df(
-            h_arr, h_steered, split_idx, cell_types, donors, seed=SEED
+            h_arr, h_steered, split_idx, cell_types, donors, seed=cfg.seed
         )
         figs = {
             split: sci.viz.plot_steering_pca(df, split) for split in ("train", "test")
@@ -547,6 +614,11 @@ def _(
         gene_pathway=pathways_hallmark["Interferon Alpha Response"],
         top_n=10,
     )
+
+
+@app.cell
+def _():
+    return
 
 
 if __name__ == "__main__":
